@@ -4,8 +4,9 @@
 #   ./explore_start.sh                 Pi-only ROS graph
 #   ./explore_start.sh --peer [ip]     also visible on the laptop over plain Wi-Fi (laptop_wifi_env.sh; rviz2)
 #   MINUTES=5 ./explore_start.sh ...   stop by itself after 5 min (map saved as explore_<time>); 0 = never
-#   BAG=1 ./explore_start.sh ...       also record /cmd_vel, /esp32/drive (targets + PWM), /joint_states, /odom,
+#   BAG=1 ./explore_start.sh ...       also record /cmd_vel*, /esp32/drive (targets + PWM), /joint_states, /odom,
 #                                      /wheel/odom, /imu, /rosout to logs/bag_<time> (drive diagnostics)
+#   BAG=2 ./explore_start.sh ...       BAG=1 + /scan, /plan, local costmap + footprint (costmap_check.py; ~0.2 core)
 # Rover STILL for ~15 s (ESP32 reset + gyro calibration), Nav2 comes up ~20 s after the start.
 # STOP:  ~/rover_tests/explore_stop.sh [NAME]  (saves the map) | PAUSE: run drive_keys.sh (manual override)
 # Killing everything is safe: esp32_bridge stops after 0.5 s without /cmd_vel, the ESP32 after 0.5 s without S.
@@ -37,9 +38,10 @@ grep -E "gyro bias|REJECTED|NOT calibrated" $LOG | sed 's/.*ESP32: //; s/.*\]: /
 echo "ESP32 ready; waiting for SLAM + Nav2 to activate ..."
 n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break; done
 [ $n -ge 2 ] && echo "SLAM + Nav2 active after $((s)) s" || echo "WARNING: Nav2/SLAM not active after 90 s ($n of 2 managers): check $LOG"
-if [ "${BAG:-0}" = 1 ]; then
+if [ "${BAG:-0}" != 0 ]; then
+  EXTRA=""; [ "$BAG" = 2 ] && EXTRA="/scan /plan /local_costmap/costmap /local_costmap/published_footprint"
   B=$HERE/logs/bag_$(date +%m%d_%H%M%S)
-  setsid nohup ros2 bag record -o $B /cmd_vel /cmd_vel_nav /cmd_vel_smoothed /esp32/drive /joint_states /odom /wheel/odom /imu /rosout \
+  setsid nohup ros2 bag record -o $B /cmd_vel /cmd_vel_nav /cmd_vel_smoothed /esp32/drive /joint_states /odom /wheel/odom /imu /rosout $EXTRA \
       > $HERE/logs/bag_record.log 2>&1 < /dev/null &
   echo $! > $HERE/logs/bag.pid; echo "recording $B"
 fi

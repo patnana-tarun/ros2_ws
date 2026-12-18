@@ -83,6 +83,7 @@ def generate_launch_description():
             # predict_to_current_time: publish every 30 Hz cycle. The ESP32's 50 Hz telemetry
             # leaves some cycles without a new measurement, and the EKF then skips them
             # (measured 20 Hz without it, 30 Hz with it). The sim keeps ekf.yaml as it is.
+            # 30 Hz is the decided rate (docs/Comparisons.md #8): keep it on the Pi too.
             parameters=[os.path.join(DESC, 'config', 'ekf.yaml'), {'predict_to_current_time': True}],
             remappings=[('odometry/filtered', 'odom')],
             output='screen',

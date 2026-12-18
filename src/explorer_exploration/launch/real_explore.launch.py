@@ -7,11 +7,20 @@ robot drivers (explorer_bringup robot.launch.py: ESP32 bridge, EKF, X2 LiDAR, ro
         lidar_port:=/dev/serial/by-path/...
     (Pi: ~/rover_tests/explore_start.sh  |  stop + save the map: ~/rover_tests/explore_stop.sh NAME)
 
+Algorithms = the finalized sim set-up, tunnel_reverse.launch.py (docs/Comparisons.md #1-14):
+SLAM Toolbox, EKF (wheels + gyro, 30 Hz), TAD frontiers with DFS selection + shadow filter,
+NavFn on the explored map, simple_smoother, rotation shim + MPPI forward (FollowPath) and MPPI
+reverse in tunnels (FollowPathReverse) picked by drive_mode_switcher, BackUp-first recovery,
+1 m retrace when stuck in a tunnel. Same parameter file and behaviour tree as the sim.
+Rover-only changes (hardware, not algorithm): controller 10 Hz (the Pi missed 15 Hz in every run;
+model_dt 0.1 x 30 steps keeps the 3 s horizon). The skid-steer limits (no slow pivots, minimum
+side speed, dead-encoder odometry) are handled below Nav2 in esp32_bridge.
+
 Differences from bringup.launch.py sim:=false, all for the Pi 4's CPU (2026-12-17 bench: the plain
 bringup with Nav2 as ~12 processes reached 0 of 22 goals at ~100 % CPU; this layout explored):
 - Nav2 runs as ONE process (component container) with only the servers the explorer's BT uses:
-  controller, planner, behavior (BackUp/Spin/Wait), bt_navigator, velocity_smoother,
-  collision_monitor. No smoother, route, waypoint_follower or docking server.
+  controller, planner, smoother (SmoothPath), behavior (BackUp/Spin/Wait), bt_navigator,
+  velocity_smoother, collision_monitor. No route, waypoint_follower or docking server.
   map_saver and both lifecycle managers are in the same container.
   (bringup.launch.py avoids composition because load_node can miss the container in
   discovery-server mode; the Pi's local / static-peer modes have no discovery server.)
@@ -34,16 +43,18 @@ PKG = get_package_share_directory('explorer_exploration')
 BRINGUP = get_package_share_directory('explorer_bringup')
 REAL = {'use_sim_time': False}
 TF = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
-NAV_NODES = ['controller_server', 'planner_server', 'behavior_server', 'velocity_smoother',
-             'collision_monitor', 'bt_navigator']
+NAV_NODES = ['controller_server', 'planner_server', 'smoother_server', 'behavior_server',
+             'velocity_smoother', 'collision_monitor', 'bt_navigator']
 
 
 def generate_launch_description():
     params = RewrittenYaml(
         source_file=LaunchConfiguration('params_file'),
         param_rewrites={'default_nav_to_pose_bt_xml': PathJoinSubstitution(
-            [PKG, 'behavior_trees', 'explore_nav_to_pose.xml']),
-            'vx_min': LaunchConfiguration('vx_min')},
+            [PKG, 'behavior_trees', LaunchConfiguration('bt_xml')]),
+            # Pi 4 at ~100 % CPU missed the 15 Hz control loop in every run (2026-12-18):
+            # 10 Hz, both MPPI controllers keep the same ~3 s horizon (0.1 s x 30).
+            'controller_frequency': '10.0', 'model_dt': '0.1', 'time_steps': '30'},
         convert_types=True)
 
     def comp(pkg, plugin, name, remap=()):
@@ -64,6 +75,7 @@ def generate_launch_description():
             comp('nav2_controller', 'nav2_controller::ControllerServer', 'controller_server',
                  [('cmd_vel', 'cmd_vel_nav')]),
             comp('nav2_planner', 'nav2_planner::PlannerServer', 'planner_server'),
+            comp('nav2_smoother', 'nav2_smoother::SmootherServer', 'smoother_server'),
             comp('nav2_behaviors', 'behavior_server::BehaviorServer', 'behavior_server',
                  [('cmd_vel', 'cmd_vel_nav')]),
             comp('nav2_bt_navigator', 'nav2_bt_navigator::BtNavigator', 'bt_navigator'),
@@ -81,26 +93,31 @@ def generate_launch_description():
         DeclareLaunchArgument('esp_port', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB1'),
         DeclareLaunchArgument('params_file', default_value=os.path.join(
-            PKG, 'config', 'nav2_params.yaml'), description='Nav2 + SLAM Toolbox parameters'),
+            PKG, 'config', 'nav2_params_tunnel_reverse.yaml'),
+            description='Nav2 + SLAM Toolbox parameters (the finalized sim set-up)'),
+        DeclareLaunchArgument('bt_xml', default_value='explore_nav_to_pose_demo.xml'),
+        DeclareLaunchArgument('tunnel_width', default_value='1.2',
+                              description='passage narrower than this (m) = tunnel: reverse allowed'),
+        DeclareLaunchArgument('open_width', default_value='1.8',
+                              description='passage wider than this (m) = open space: forward driving'),
         # The ESP32 resets and calibrates its gyro (~10-15 s, rover still) and the X2 starts
         # after that, so Nav2 comes up later than in the sim (8 s).
         DeclareLaunchArgument('startup_delay', default_value='20.0'),
         DeclareLaunchArgument('scoring_mode', default_value='tad', description="'tad' or 'nearest'"),
         DeclareLaunchArgument('selection_mode', default_value='dfs', description="'dfs' or 'global'"),
-        # Frontier choice for a rover that turns badly (values from tunnel_reverse.launch.py, the
-        # sim's best): prefer frontiers ahead, goals 2 cells inside known space (not on the unknown
-        # edge, where the controller stops short), drop a goal once its frontier is seen, plan
-        # before sending, give up after 30 s without 0.3 m of motion (0.5 rad of turn counts).
-        # MPPI reverse speed (m/s, the sim's -0.1). 2026-12-18: forward only (0.0) was WORSE on the rover
-        # (run 4: 0 of 5 goals; MPPI turned in place at ~0.03 rad/s, which the drive cannot do) than
-        # reversing allowed (run 3: 2 goals), although every run-3 FAULT came from slow reversing arcs.
-        DeclareLaunchArgument('vx_min', default_value='-0.1'),
+        # Explorer settings = tunnel_reverse.launch.py (nav-speed, e547cf2): prefer frontiers ahead,
+        # goals 2 cells inside known space, drop a goal once its frontier is seen, plan before
+        # sending, plan through explored space only, give up after 30 s without 0.3 m of motion
+        # (0.5 rad of turn counts), stuck in a tunnel -> back out 1 m along the own track.
         DeclareLaunchArgument('heading_weight', default_value='1.0'),
         DeclareLaunchArgument('unknown_margin', default_value='2'),
         DeclareLaunchArgument('explored_cancel', default_value='true'),
         DeclareLaunchArgument('precheck_path', default_value='true'),
         DeclareLaunchArgument('stall_timeout', default_value='30.0'),
         DeclareLaunchArgument('stall_angle', default_value='0.5'),
+        DeclareLaunchArgument('publish_explored_map', default_value='true'),
+        DeclareLaunchArgument('retrace_distance', default_value='1.0'),
+        DeclareLaunchArgument('retrace_controller', default_value='FollowPathReverse'),
 
         # esp_port and lidar_port pass through
         IncludeLaunchDescription(PythonLaunchDescriptionSource(
@@ -122,5 +139,15 @@ def generate_launch_description():
                               'selection_mode': LaunchConfiguration('selection_mode'),
                               **{k: LaunchConfiguration(k) for k in (
                                   'heading_weight', 'unknown_margin', 'explored_cancel',
-                                  'precheck_path', 'stall_timeout', 'stall_angle')}}.items()),
+                                  'precheck_path', 'stall_timeout', 'stall_angle',
+                                  'publish_explored_map', 'retrace_distance',
+                                  'retrace_controller')}}.items()),
+        # tunnel (< 1.2 m) -> FollowPathReverse, open (> 1.8 m) -> FollowPath, via /controller_selector
+        Node(package='explorer_exploration', executable='drive_mode_switcher',
+             name='drive_mode_switcher', output='screen',
+             parameters=[{'use_sim_time': False,
+                          'tunnel_width': ParameterValue(LaunchConfiguration('tunnel_width'),
+                                                         value_type=float),
+                          'open_width': ParameterValue(LaunchConfiguration('open_width'),
+                                                       value_type=float)}]),
     ])

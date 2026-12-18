@@ -12,6 +12,9 @@ In:  /cmd_vel (geometry_msgs/TwistStamped) -> 'S,<left>,<right>' side speeds at 
      scaled up together (same curvature) so it is min_side_speed. The rover cannot hold slow side
      speeds under turning load: Nav2's slow starts ended in ESP32 "side stalled" FAULTs.
      0 = off. Below stop_speed (both sides) = stop.
+     Tight turns (turning radius |v/w| < spin_radius and |w| >= spin_min_rate) become a symmetric spin
+     with at least spin_min_side per side: Nav2's slow turns (v ~-0.01..-0.02, w ~0.06) were pivots on
+     one side, which the skid-steer cannot do (right side stalled, 37 FAULTs in run 7). 0 = off.
 Out: /wheel/odom (nav_msgs/Odometry; vx is what the EKF uses), /joint_states (wheel angles),
      /imu (sensor_msgs/Imu, frame imu_link, gyro bias removed, no orientation)
      /esp32/drive (std_msgs/Float32MultiArray, diagnostics, per T line): [target L, target R (m/s,
@@ -31,7 +34,9 @@ ESP32 reset / gyro calibration handling (the ESP32 resets when the port opens an
 Fusion happens in the robot_localization EKF (explorer_description/config/ekf.yaml):
 wheel vx + vy = 0, and the gyro's yaw rate. When the front and rear wheels of a side
 disagree (a wheel slipping or in the air), vx is sent with a larger covariance so the EKF
-leans on its own prediction instead.
+leans on its own prediction instead. An encoder that counts nothing for dead_window s while the
+other one of its side moves (RF/LF in reverse, 2026-12-18) is left out of that side's speed
+instead of halving it.
 
 Skid-steer kinematics use an *effective* track width (track_width), not the geometric
 0.176 m: the wheels slide sideways when the robot turns. Calibrate it on the robot: command
@@ -39,6 +44,7 @@ a turn rate, measure the actual rate (/imu), and scale track_width by commanded/
 """
 
 import math
+from collections import deque
 import random
 import time
 
@@ -80,7 +86,9 @@ class Esp32Bridge(Node):
                               ('cmd_timeout', 0.5), ('cmd_rate', 20.0),
                               ('slip_ratio', 0.3), ('imu_frame', 'imu_link'),
                               ('gyro_variance', 4e-6), ('accel_variance', 3e-4),
-                              ('min_side_speed', 0.0), ('stop_speed', 0.02)]:
+                              ('min_side_speed', 0.0), ('stop_speed', 0.02),
+                              ('spin_min_side', 0.0), ('spin_min_rate', 0.02), ('spin_radius', 0.0),
+                              ('dead_window', 0.5)]:
             self.declare_parameter(name, default)
         g = lambda name: self.get_parameter(name).value
         self.mock, self.port, self.baud = g('mock'), g('port'), g('baud')
@@ -88,6 +96,10 @@ class Esp32Bridge(Node):
         self.cmd_timeout, self.slip_ratio = g('cmd_timeout'), g('slip_ratio')
         self.imu_frame = g('imu_frame')
         self.min_side, self.stop_speed = g('min_side_speed'), g('stop_speed')
+        self.spin_min, self.spin_min_rate = g('spin_min_side'), g('spin_min_rate')
+        self.spin_radius = g('spin_radius') or self.track / 2   # 0 -> pivot radius (inner side 0)
+        self.dead_window = g('dead_window')
+        self.recent = deque()                     # (ms, [4 travel deltas]) over dead_window
         self.gyro_var, self.accel_var = g('gyro_variance'), g('accel_variance')
 
         self.ser = None
@@ -117,7 +129,8 @@ class Esp32Bridge(Node):
         if not self.mock:
             self.create_timer(0.05, self.watch)
         self.create_timer(1.0 / g('cmd_rate'), self.send_cmd)
-        self.create_timer(0.01, self.mock_step if self.mock else self.read_serial)
+        # 50 Hz: the ESP32 sends ~50 T lines/s; 100 Hz polling cost CPU for nothing on the Pi
+        self.create_timer(0.02, self.mock_step if self.mock else self.read_serial)
         self.create_timer(5.0, self.health)
         self.get_logger().info(
             f"esp32_bridge started ({'MOCK - no hardware' if self.mock else self.port}), "
@@ -126,10 +139,15 @@ class Esp32Bridge(Node):
     # ---------------- commands -> ESP32
     def cmd_cb(self, msg):
         v, w = msg.twist.linear.x, msg.twist.angular.z
-        self.target = self.shape(v - w * self.track / 2, v + w * self.track / 2)
+        self.target = self.shape(v, w)
         self.last_cmd = self.get_clock().now()
 
-    def shape(self, left, right):
+    def shape(self, v, w):
+        half = w * self.track / 2
+        if self.spin_min > 0.0 and abs(w) >= self.spin_min_rate and abs(v) < abs(w) * self.spin_radius:
+            s = math.copysign(max(abs(half), self.spin_min), w)
+            return -s, s
+        left, right = v - half, v + half
         fast = max(abs(left), abs(right))
         if fast < self.stop_speed:
             return 0.0, 0.0
@@ -279,14 +297,26 @@ class Esp32Bridge(Node):
         d = [a - b for a, b in zip(travel, self.prev[1])]
         self.prev = (ms, travel)
 
-        dl, dr = (d[0] + d[1]) / 2, (d[2] + d[3]) / 2
+        self.recent.append((ms, d))
+        while ms - self.recent[0][0] > self.dead_window * 1000:
+            self.recent.popleft()
+        tot = [sum(abs(x[1][i]) for x in self.recent) for i in range(4)]
+        side, dead = [], False
+        for a, b in ((0, 1), (2, 3)):            # front, rear of each side
+            if tot[a] < 0.003 and tot[b] > 0.02:  # < 1 count (5.2 mm) vs > 4 counts
+                side.append(d[b]); dead = True
+            elif tot[b] < 0.003 and tot[a] > 0.02:
+                side.append(d[a]); dead = True
+            else:
+                side.append((d[a] + d[b]) / 2)
+        dl, dr = side
         ds, dth = (dl + dr) / 2, (dr - dl) / self.track
         self.x += ds * math.cos(self.th + dth / 2)
         self.y += ds * math.sin(self.th + dth / 2)
         self.th += dth
-        slip = any(abs(a - b) > self.slip_ratio * max(abs(a), abs(b), 0.005 * dt)
-                   for a, b in ((d[0], d[1]), (d[2], d[3])))
-        self.publish_odom(stamp, ds / dt, dth / dt, slip)
+        slip = not dead and any(abs(a - b) > self.slip_ratio * max(abs(a), abs(b), 0.005 * dt)
+                                for a, b in ((d[0], d[1]), (d[2], d[3])))
+        self.publish_odom(stamp, ds / dt, dth / dt, slip, dead)
 
         js = JointState()
         js.header.stamp = stamp
@@ -295,7 +325,7 @@ class Esp32Bridge(Node):
                        for w in WHEELS] + [0.0, 0.0]   # bogie angle not sensed
         self.js_pub.publish(js)
 
-    def publish_odom(self, stamp, vx, wz, slip):
+    def publish_odom(self, stamp, vx, wz, slip, dead=False):
         o = Odometry()
         o.header.stamp = stamp
         o.header.frame_id = 'odom'
@@ -310,7 +340,7 @@ class Esp32Bridge(Node):
         o.pose.covariance = pc
         # vy = 0 is the skid-steer constraint; wheel yaw rate is poor (the EKF takes the gyro's)
         tc = [0.0] * 36
-        tc[0] = 0.25 if slip else 0.002
+        tc[0] = 0.25 if slip else 0.01 if dead else 0.002
         tc[7], tc[14], tc[21], tc[28], tc[35] = 0.001, 1e3, 1e3, 1e3, 0.5
         o.twist.covariance = tc
         self.odom_pub.publish(o)

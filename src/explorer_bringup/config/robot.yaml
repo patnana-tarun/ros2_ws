@@ -10,6 +10,11 @@ esp32_bridge:
     cmd_rate: 20.0             # S commands to the ESP32 (Hz)
     min_side_speed: 0.10       # faster side below this -> both sides scaled up (same curvature); 0 = off (2026-12-18)
     stop_speed: 0.01           # both sides below this -> stop (0.02 cut Nav2's 0.017-0.02 m/s starts into stop/go flicker, 2026-12-18)
+    spin_min_side: 0.20        # tight turns -> symmetric spin, >= this per side (pivots stall, run 7; 0.15 stalled
+                               # the right side in left spins, run 8 - spin test needs >= ~0.19)
+    spin_radius: 0.40          # m: turning radius below this = tight turn (catches v -0.02, w 0.07)
+    spin_min_rate: 0.02        # rad/s: below this a tight turn is not turned into a spin
+    dead_window: 0.5           # s: encoder silent this long while its side partner moves -> left out of odom
     slip_ratio: 0.3            # front/rear disagreement that marks a side as slipping
     imu_frame: imu_link
     gyro_variance: 4.0e-6      # (0.002 rad/s)^2, ICM-20948 at a ~51 Hz DLPF

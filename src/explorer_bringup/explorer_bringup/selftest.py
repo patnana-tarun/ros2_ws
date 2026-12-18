@@ -94,13 +94,25 @@ def unit_checks(share):
 
     # 2. Slip detection: left rear 50 % faster than left front
     del bridge.telemetry
-    bridge.publish_odom = lambda stamp, vx, wz, slip: odom.append((vx, slip))
+    bridge.publish_odom = lambda stamp, vx, wz, slip, dead=False: odom.append((vx, slip))
     bridge.publish_imu = lambda *a: None
     for ms, d in ((0, (0, 0, 0, 0)), (20, (4000, 4000, 4000, 4000)), (40, (8000, 10000, 8000, 8000))):
         b = f'T,{ms},{d[0]},{d[1]},{d[2]},{d[3]},0,0,0,0,0,-9.8,0,0,3'
         bridge.on_line(f'{b}*{checksum(b):02X}')
     odom = [(round(v, 3), s) for v, s in odom]
     report('slip check flags a slipping wheel', odom == [(0.2, False), (0.225, True)], str(odom))
+
+    # 2b. Dead encoder: right front counts nothing while right rear moves -> right side uses the rear only
+    odom.clear()
+    bridge.prev = None
+    bridge.recent.clear()
+    for k in range(30):
+        ms, c = 1000 + 20 * k, 4000 * k
+        b = f'T,{ms},{c},{c},0,{c},0,0,0,0,0,-9.8,0,0,3'
+        bridge.on_line(f'{b}*{checksum(b):02X}')
+    report('dead encoder (0 counts while its partner moves) is left out of odom',
+           abs(odom[-1][0] - 0.2) < 1e-6 and not odom[-1][1] and abs(odom[0][0] - 0.15) < 1e-6,
+           f'first {odom[0][0]:.3f}, last {odom[-1][0]:.3f} m/s (0.15 = halved)')
     bridge.destroy_node()
     rclpy.shutdown()
 

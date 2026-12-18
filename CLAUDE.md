@@ -75,7 +75,7 @@ ros2 run explorer_exploration manual_drive
 
 # Real robot, on the Pi
 ros2 launch explorer_exploration bringup.launch.py sim:=false rviz:=false
-ros2 launch explorer_exploration real_explore.launch.py esp_port:=... lidar_port:=...   # REAL autonomy on the Pi (Nav2 composed); Pi: ~/rover_tests/explore_start.sh / explore_stop.sh
+ros2 launch explorer_exploration real_explore.launch.py esp_port:=... lidar_port:=...   # REAL autonomy on the Pi: the finalized tunnel_reverse stack, Nav2 composed; Pi: ~/rover_tests/explore_start.sh / explore_stop.sh
 ros2 launch explorer_bringup robot.launch.py mock:=true          # drivers only, no hardware
 ros2 launch explorer_bringup robot.launch.py esp_port:=/dev/serial/by-path/... lidar_port:=...   # lidar:=none|x2|ydlidar
 arduino-cli compile --fqbn esp32:esp32:esp32doit-devkit-v1 src/explorer_bringup/firmware/explorer_rover_esp32   # CURRENT ESP32 firmware (upload: arduino-cli upload ... -p /dev/ttyUSB0)
