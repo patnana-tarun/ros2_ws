@@ -13,3 +13,7 @@ __pycache__/
 
 # review reports (LaTeX sources, figures, PDFs, 57 MB), kept locally and built on Overleaf
 /reports/
+
+# firmware build output (arduino-cli) and raw Pi test logs: local only, like /data/
+src/explorer_bringup/firmware/*/build/
+tools/rover_pi/logs/

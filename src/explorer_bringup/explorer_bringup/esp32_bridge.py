@@ -8,8 +8,25 @@ rest of the stack the same topics as the Gazebo simulation.
 `port` is a device or any pyserial URL (e.g. socket://host:port).
 
 In:  /cmd_vel (geometry_msgs/TwistStamped) -> 'S,<left>,<right>' side speeds at cmd_rate
+     Command shaping (2026-12-18): when the faster side is below min_side_speed, both sides are
+     scaled up together (same curvature) so it is min_side_speed. The rover cannot hold slow side
+     speeds under turning load: Nav2's slow starts ended in ESP32 "side stalled" FAULTs.
+     0 = off. Below stop_speed (both sides) = stop.
 Out: /wheel/odom (nav_msgs/Odometry; vx is what the EKF uses), /joint_states (wheel angles),
      /imu (sensor_msgs/Imu, frame imu_link, gyro bias removed, no orientation)
+     /esp32/drive (std_msgs/Float32MultiArray, diagnostics, per T line): [target L, target R (m/s,
+     after shaping), applied PWM L, applied PWM R (signed)]
+     /esp32/ready (std_msgs/Bool, latched): false while the ESP32 is resetting or calibrating its
+     gyro. x2_lidar (pause_topic) stops the X2 meanwhile: its motor shakes the chassis and the
+     calibration is REJECTED (gyro sd 0.74 vs 0.10 deg/s at rest, measured 2026-12-11).
+
+ESP32 reset / gyro calibration handling (the ESP32 resets when the port opens and when USB drops):
+  not ready <- no T line for 0.4 s (reset or hang), or '# gyro calibration: keep the rover STILL'
+  ready     <- T lines flowing again, no calibration running, no retry pending
+  '# gyro calibration REJECTED/FAILED' -> send 'G' (re-calibrate) 1 s later, up to 3 times
+  While not ready: S commands are 0 (ignore /cmd_vel), and while no telemetry arrives the bridge
+  publishes a standing-still /wheel/odom + /imu (the EN pull-downs stop the motors during a
+  reset), so the EKF does not coast on its last velocity under SLAM.
 
 Fusion happens in the robot_localization EKF (explorer_description/config/ekf.yaml):
 wheel vx + vy = 0, and the gyro's yaw rate. When the front and rear wheels of a side
@@ -23,12 +40,15 @@ a turn rate, measure the actual rate (/imu), and scale track_width by commanded/
 
 import math
 import random
+import time
 
 import rclpy
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import Imu, JointState
+from std_msgs.msg import Bool, Float32MultiArray
 
 WHEELS = ['left_front', 'left_middle', 'left_rear', 'right_front', 'right_middle', 'right_rear']
 # Telemetry order of the 4 encoders, and which of them each wheel's angle comes from
@@ -36,6 +56,9 @@ ENCODED = ['left_front', 'left_rear', 'right_front', 'right_rear']
 SOURCE = {'left_front': [0], 'left_middle': [0, 1], 'left_rear': [1],
           'right_front': [2], 'right_middle': [2, 3], 'right_rear': [3]}
 IMU_OK, DRIVE_OK, WATCHDOG = 1, 2, 4
+READY_GAP = 0.4                                 # s without T lines -> ESP32 reset or hung
+CAL_RETRIES = 3                                 # 'G' re-calibrations after a REJECTED one
+CAL_TIMEOUT = 6.0                               # s: give up waiting for a calibration result
 
 
 def checksum(text):
@@ -56,13 +79,15 @@ class Esp32Bridge(Node):
                               ('wheel_radius', 0.0325), ('track_width', 0.43),
                               ('cmd_timeout', 0.5), ('cmd_rate', 20.0),
                               ('slip_ratio', 0.3), ('imu_frame', 'imu_link'),
-                              ('gyro_variance', 4e-6), ('accel_variance', 3e-4)]:
+                              ('gyro_variance', 4e-6), ('accel_variance', 3e-4),
+                              ('min_side_speed', 0.0), ('stop_speed', 0.02)]:
             self.declare_parameter(name, default)
         g = lambda name: self.get_parameter(name).value
         self.mock, self.port, self.baud = g('mock'), g('port'), g('baud')
         self.r, self.track = g('wheel_radius'), g('track_width')
         self.cmd_timeout, self.slip_ratio = g('cmd_timeout'), g('slip_ratio')
         self.imu_frame = g('imu_frame')
+        self.min_side, self.stop_speed = g('min_side_speed'), g('stop_speed')
         self.gyro_var, self.accel_var = g('gyro_variance'), g('accel_variance')
 
         self.ser = None
@@ -74,11 +99,23 @@ class Esp32Bridge(Node):
         self.flags = 0
         self.lines = 0                            # valid T lines since the last health check
         self.sim = {'ms': 0, 'travel': [0.0] * 4}  # mock ESP32 state
+        self.ready = None                         # ESP32 running with a calibrated gyro
+        self.calibrating, self.cal_t = False, 0.0
+        self.retry_at, self.retries = None, 0
+        self.gyro_ok = True
+        self.last_t = None                        # monotonic time of the last T line
 
         self.create_subscription(TwistStamped, 'cmd_vel', self.cmd_cb, 10)
         self.odom_pub = self.create_publisher(Odometry, 'wheel/odom', 10)
         self.js_pub = self.create_publisher(JointState, 'joint_states', 10)
         self.imu_pub = self.create_publisher(Imu, 'imu', 20)
+        self.drive_pub = self.create_publisher(Float32MultiArray, 'esp32/drive', 10)
+        self.pwm = (0, 0)
+        self.ready_pub = self.create_publisher(
+            Bool, 'esp32/ready', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.set_ready(self.mock, 'mock ESP32' if self.mock else 'waiting for the ESP32 gyro calibration')
+        if not self.mock:
+            self.create_timer(0.05, self.watch)
         self.create_timer(1.0 / g('cmd_rate'), self.send_cmd)
         self.create_timer(0.01, self.mock_step if self.mock else self.read_serial)
         self.create_timer(5.0, self.health)
@@ -89,8 +126,17 @@ class Esp32Bridge(Node):
     # ---------------- commands -> ESP32
     def cmd_cb(self, msg):
         v, w = msg.twist.linear.x, msg.twist.angular.z
-        self.target = (v - w * self.track / 2, v + w * self.track / 2)
+        self.target = self.shape(v - w * self.track / 2, v + w * self.track / 2)
         self.last_cmd = self.get_clock().now()
+
+    def shape(self, left, right):
+        fast = max(abs(left), abs(right))
+        if fast < self.stop_speed:
+            return 0.0, 0.0
+        if 0.0 < self.min_side and fast < self.min_side:
+            k = self.min_side / fast
+            return left * k, right * k
+        return left, right
 
     def send_cmd(self):
         now = self.get_clock().now()
@@ -100,8 +146,9 @@ class Esp32Bridge(Node):
             return
         if self.ser is None and not self.open():
             return
+        left, right = self.target if self.ready else (0.0, 0.0)   # stand still until ready
         try:
-            self.ser.write(with_checksum(f'S,{self.target[0]:.3f},{self.target[1]:.3f}').encode())
+            self.ser.write(with_checksum(f'S,{left:.3f},{right:.3f}').encode())
         except OSError as e:
             self.lost(e)
 
@@ -141,9 +188,60 @@ class Esp32Bridge(Node):
         for raw in lines:
             self.on_line(raw.decode('ascii', errors='replace').strip())
 
+    # ---------------- ESP32 reset / gyro calibration -> /esp32/ready
+    def set_ready(self, ready, why):
+        if ready == self.ready:
+            return
+        first, self.ready = self.ready is None, ready
+        self.ready_pub.publish(Bool(data=ready))
+        msg = f'esp32/ready = {str(ready).lower()}: {why}'
+        if ready or first:                        # rclpy: one call site = one severity
+            self.get_logger().info(msg)
+        else:
+            self.get_logger().warn(msg)
+
+    def watch(self):
+        now = time.monotonic()
+        if self.calibrating and now - self.cal_t > CAL_TIMEOUT:
+            self.calibrating = False
+            self.get_logger().warn(f'no gyro calibration result in {CAL_TIMEOUT:.0f} s')
+        if self.retry_at is not None and now >= self.retry_at and self.ser is not None:
+            self.retry_at = None
+            self.calibrating, self.cal_t = True, now
+            self.get_logger().warn(f'asking the ESP32 to re-calibrate the gyro (try {self.retries}/{CAL_RETRIES})')
+            try:
+                self.ser.write(with_checksum('G').encode())
+            except OSError as e:
+                self.lost(e)
+        if self.last_t is not None and now - self.last_t > READY_GAP:
+            self.set_ready(False, f'no ESP32 telemetry for {READY_GAP} s (reset or hang)')
+            stamp = self.get_clock().now().to_msg()          # motors are off: hold the robot still
+            self.publish_odom(stamp, 0.0, 0.0, False)
+            self.publish_imu(stamp, [0.0, 0.0, 0.0], [0.0, 0.0, 9.81])
+
+    def on_cal_text(self, text):
+        now = time.monotonic()
+        if 'keep the rover STILL' in text:
+            self.calibrating, self.cal_t = True, now
+            self.set_ready(False, 'ESP32 gyro calibration running')
+        elif text.startswith('gyro bias'):
+            self.calibrating, self.retries, self.gyro_ok = False, 0, True
+        elif 'calibration REJECTED' in text or 'calibration FAILED' in text:
+            self.calibrating = False
+            if self.retries < CAL_RETRIES:
+                self.retries += 1
+                self.retry_at = now + 1.0                     # the X2 has stopped by then
+            else:
+                self.retries, self.gyro_ok = 0, False
+                self.get_logger().error(f'gyro NOT calibrated after {CAL_RETRIES} retries: heading '
+                                        'will drift. Keep the rover still and restart the bridge')
+        elif 'stop the robot before G' in text:
+            self.calibrating, self.retry_at = False, now + 0.5
+
     def on_line(self, line):
         if line.startswith('#'):
             self.get_logger().info(f'ESP32: {line[1:].strip()}')
+            self.on_cal_text(line[1:].strip())
             return
         body, star, cs = line.partition('*')
         if not star or not body.startswith('T,'):
@@ -157,13 +255,20 @@ class Esp32Bridge(Node):
             gyro = [float(v) for v in f[6:9]]
             acc = [float(v) for v in f[9:12]]
             self.flags = int(f[14])
+            self.pwm = (int(f[12]), int(f[13]))
         except (ValueError, IndexError):
             return
         self.lines += 1
         self.telemetry(ms, travel, gyro, acc)
+        tl, tr = self.target if self.ready else (0.0, 0.0)
+        self.drive_pub.publish(Float32MultiArray(data=[float(tl), float(tr), float(self.pwm[0]),
+                                                       float(self.pwm[1])]))
 
     # ---------------- ESP32 telemetry -> ROS
     def telemetry(self, ms, travel, gyro, acc):
+        self.last_t = time.monotonic()
+        if not self.ready and not self.calibrating and self.retry_at is None:
+            self.set_ready(True, 'ESP32 running, gyro ' + ('calibrated' if self.gyro_ok else 'NOT calibrated'))
         stamp = self.get_clock().now().to_msg()
         if self.flags & IMU_OK:
             self.publish_imu(stamp, gyro, acc)

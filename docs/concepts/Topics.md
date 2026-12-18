@@ -45,6 +45,11 @@ Same as the Gazebo bridge above, from drivers instead: `/wheel/odom`, `/joint_st
 `/imu` from `esp32_bridge` (which forwards `/cmd_vel` to the ESP32), and `/scan` from
 `x2_lidar` (or `ydlidar_ros2_driver` with `lidar:=ydlidar`).
 
+| Dir | Topic | Type | Node |
+|-----|-------|------|------|
+| pub | `/esp32/ready` (TRANSIENT_LOCAL) | `std_msgs/Bool` | `esp32_bridge`: false while the ESP32 resets or calibrates its gyro |
+| sub | `/esp32/ready` | `std_msgs/Bool` | `x2_lidar` (`pause_topic`, set by `robot.launch.py`): X2 motor off, no `/scan` while false |
+
 ## Exploration ([[explorer_exploration]])
 | Dir | Topic | Type | Node |
 |-----|-------|------|------|

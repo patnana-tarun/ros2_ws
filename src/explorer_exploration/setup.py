@@ -14,7 +14,7 @@ setup(
             ['launch/explore.launch.py', 'launch/bringup.launch.py',
              'launch/benchmark_headless.launch.py', 'launch/reverse_out.launch.py',
              'launch/tunnel_reverse.launch.py', 'launch/sim_loop.launch.py',
-             'launch/demo_record.launch.py']),
+             'launch/demo_record.launch.py', 'launch/real_explore.launch.py']),
         ('share/' + package_name + '/config',
             ['config/nav2_params.yaml', 'config/nav2_params_tunnel.yaml',
              'config/nav2_params_demo.yaml',

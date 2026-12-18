@@ -4,10 +4,12 @@
 esp32_bridge:
   ros__parameters:
     baud: 115200
-    wheel_radius: 0.0325       # for the wheel angles on /joint_states
-    track_width: 0.43          # EFFECTIVE skid-steer track (sim-calibrated); recalibrate
+    wheel_radius: 0.03285      # EFFECTIVE (65.7 mm calibrated on the floor 2026-12-08); only for /joint_states angles
+    track_width: 0.50          # EFFECTIVE skid-steer track: 0.504 m avg from floor spins 2026-12-18 (0.43-0.65 by rate, new firmware). Geometric 0.188 m
     cmd_timeout: 0.5           # stop if /cmd_vel is silent this long (s)
     cmd_rate: 20.0             # S commands to the ESP32 (Hz)
+    min_side_speed: 0.10       # faster side below this -> both sides scaled up (same curvature); 0 = off (2026-12-18)
+    stop_speed: 0.01           # both sides below this -> stop (0.02 cut Nav2's 0.017-0.02 m/s starts into stop/go flicker, 2026-12-18)
     slip_ratio: 0.3            # front/rear disagreement that marks a side as slipping
     imu_frame: imu_link
     gyro_variance: 4.0e-6      # (0.002 rad/s)^2, ICM-20948 at a ~51 Hz DLPF
@@ -21,5 +23,6 @@ x2_lidar:
     range_min: 0.12
     range_max: 8.0
     inverted: true             # X2 turns clockwise; ROS angles are counter-clockwise
-    angle_offset_deg: 0.0      # set so an object in front of the robot shows at 0 deg
+    angle_offset_deg: 180.0    # X2 0 deg faces the rover's BACK (motor side). Set 2026-12-11 on the rover from
+                               # 3 flat surfaces (179.4 / 180.1 / 183.3 deg): accepted error <= 3 deg
     motor_dtr: true            # flip if the motor does not spin

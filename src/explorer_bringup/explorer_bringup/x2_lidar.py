@@ -13,6 +13,9 @@ the same size for SLAM Toolbox. The X2 turns clockwise; `inverted` makes the ang
 counter-clockwise, as ROS expects. `angle_offset_deg` turns the scan so 0 = robot forward:
 check it once with an object in front of the robot (RViz, /scan in laser_frame).
 `port` is a device or any pyserial URL (e.g. socket://host:port).
+`pause_topic` (std_msgs/Bool, e.g. /esp32/ready from esp32_bridge; '' = never pause): while it is
+false the port is closed (DTR drops -> the X2 motor stops) and no /scan is published, so the X2's
+vibration does not spoil the ESP32 gyro calibration. Starts paused until the first true.
 """
 
 import math
@@ -20,7 +23,9 @@ import struct
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import LaserScan
+from std_msgs.msg import Bool
 
 HEADER = b'\xaa\x55'
 
@@ -66,7 +71,7 @@ class X2Lidar(Node):
                               ('frame_id', 'laser_frame'), ('beams', 360),
                               ('range_min', 0.12), ('range_max', 8.0),
                               ('inverted', True), ('angle_offset_deg', 0.0),
-                              ('motor_dtr', True)]:
+                              ('motor_dtr', True), ('pause_topic', '')]:
             self.declare_parameter(name, default)
         g = lambda name: self.get_parameter(name).value
         self.port, self.baud, self.frame = g('port'), g('baud'), g('frame_id')
@@ -80,9 +85,32 @@ class X2Lidar(Node):
         self.turn_start = None                    # ROS time of the current turn's start
         self.scans = 0
         self.pub = self.create_publisher(LaserScan, 'scan', 10)
+        self.paused = bool(g('pause_topic'))
+        if self.paused:
+            self.create_subscription(Bool, g('pause_topic'), self.on_ready,
+                                     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            self.get_logger().info(f"paused until {g('pause_topic')} = true (X2 motor off)")
         self.create_timer(0.005, self.read)
         self.create_timer(5.0, self.health)
         self.get_logger().info(f'x2_lidar started on {self.port}, {self.beams} beams')
+
+    def on_ready(self, msg):
+        if msg.data and self.paused:
+            self.paused = False
+            self.get_logger().info('resumed: X2 motor on, /scan in ~1 s')
+        elif not msg.data and not self.paused:
+            self.paused = True
+            self.close()
+            self.get_logger().warn('paused: X2 motor off until the ESP32 is ready (no /scan)')
+
+    def close(self):
+        if self.ser is not None:
+            try:
+                self.ser.dtr = not self.motor_dtr      # motor off
+                self.ser.close()
+            except OSError:
+                pass
+        self.ser, self.buf, self.points, self.turn_start = None, b'', [], None
 
     def open(self):
         import serial
@@ -97,6 +125,8 @@ class X2Lidar(Node):
             self.get_logger().warn(f'cannot set DTR on {self.port} ({e}); motor left as it is')
 
     def read(self):
+        if self.paused:
+            return
         if self.ser is None:
             self.open()
             return

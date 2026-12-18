@@ -145,7 +145,8 @@ def fake_robot_checks(slam):
     procs.append(Proc('robot_launch', ['ros2', 'launch', 'explorer_bringup',
                                        'mapping.launch.py' if slam else 'robot.launch.py',
                                        f'esp_port:=socket://localhost:{pe}',
-                                       f'lidar_port:=socket://localhost:{pl}']))
+                                       f'lidar_port:=socket://localhost:{pl}',
+                                       'imu_up:=false']))      # fake_robot's IMU chip faces down
     rclpy.init()
     node = rclpy.create_node('hw_selftest')
     msgs = {t: [] for t in ('/wheel/odom', '/imu', '/joint_states', '/odom', '/scan', '/map')}

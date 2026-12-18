@@ -1,0 +1,66 @@
+FLOOR PWM vs SPEED - motor drivers on the fixed 11 V supply
+Measured 2026-12-08 11:35, rover ON THE FLOOR, open-loop ramp +2 PWM / 0.5 s
+Log: logs/floor_ramp13.csv   (tool: tools/floor_ramp.py --max-pwm 140)
+Speeds = average of LF, LR, RF, RR (they agree within ~5 %).
+
+START (lowest PWM where the side starts rolling and keeps rolling)
+              LF    LR    RF    RR    -> side minimum
+  Forward    100   102   102   100    -> LEFT 102, RIGHT 102
+  Reverse     98    94   104   100    -> LEFT  98, RIGHT 104
+  Safe minimum for both sides/directions: ~105
+
+SPEED (m/s)
+  PWM   Forward   Reverse
+  <98   0         0
+  102   ~0.02     ~0.03  (just starting)
+  106   0.20      0.24 (at 108)
+  110   0.24      0.28 (at 112)
+  114   0.27      0.31 (at 116)
+  118   0.29      0.34 (at 120)
+  122   0.31      0.36 (at 124)
+  126   0.34      0.39 (at 128)
+  130   0.37      0.41 (at 132)
+  134   0.40      ~0.38-0.40 (136-140, levelling off / one dip)
+  138   0.42
+
+FEED-FORWARD FIT (106-134, valid ~0.20-0.40 m/s)
+  Forward : PWM ~= 77 + 145 * speed
+  Reverse : PWM ~= 74 + 141 * speed
+  Both    : PWM ~= 76 + 143 * speed
+  (Old value on the raw battery, 2026-12-07 run 9: PWM ~= 74 + 114..120 * speed, max ~0.5 m/s.)
+
+NOTES
+- Nothing steady below ~0.20 m/s: the rover jumps from 0 to ~0.2 m/s when it starts.
+- Top useful speed on 11 V is ~0.40 m/s (PWM ~135). Above that the speed levels off
+  (supply limit?). Keep ZN/PI targets at 0.25-0.35 m/s for headroom.
+- Supply: LM2596 buck set to 11 V (buck only, 3 A max). If the supply changes,
+  re-measure this table.
+
+LOW SPEED AFTER A KICK START - 2026-12-12, rover ON THE FLOOR, motor drivers on LM2596 11 V, battery charged
+Tool: Pi ~/rover_tests/kick_hold.py (open loop: kick PWM 112 for 0.4 s, then HOLD PWM 1.5 s, speed over the last 1 s)
+Log: data/esp32_logs/kick_hold_run3.csv
+  HOLD PWM   Forward L / R (m/s)   Reverse L / R (m/s)
+     92        0.132 / 0.129          0.108 / 0.108
+     86        0.106 / 0.106          0.083 / 0.083
+     82        0.072 / 0.070          0.067 / 0.059
+     78        0.041 / 0.041          0.052 / 0.057    <- still slowing down (see CORRECTION below)
+     74        stall                  stall (0.010)
+  START (static friction) on the same day, open-loop ramp up (low_speed_ramp.py, logs low_speed_run1/2.csv):
+    forward 100-106, reverse 108-118 (varies run to run). Rolling down from there it kept going at
+    PWM 88 forward (0.11 m/s) and 94 reverse (0.13 m/s) - the 1.3 m test track ended before it stalled.
+  -> Stick-slip gap = start ~100-118 vs keep-rolling ~76-78. Once rolling, one line fits 0.04-0.40 m/s:
+     PWM ~= 73 + 150 * speed   (the 0.20-0.40 m/s fit above was 76 + 143 * speed)
+  -> Firmware MIN_RUN_PWM 85 (~0.09 m/s) blocks speeds below ~0.09 m/s in closed loop.
+  Fine repeat (log data/esp32_logs/kick_hold_run4_fine.csv, hold 2.5 s, 6th run of the day):
+    forward 80 holds 0.05, 78 STALL, 76 stall; reverse 80 STALL (0.01), 78 holds 0.034-0.041 once then STALL.
+  Long hold (long_hold.py, log data/esp32_logs/long_hold_80.csv): kick 112 0.4 s, then PWM 80 until stall:
+    fwd 0.083 -> 0.045 -> 0.035 m/s at 1/2/3 s, STALL at ~3.2 s (0.19 m); rev the same (3.6 s, 0.20 m).
+  !! CORRECTION: the "holds" in the table above were the COAST-DOWN after the kick (1.5-2.5 s holds were
+     too short), NOT steady speeds. At constant PWM the speed decays to a stall below ~0.1 m/s (stick-slip).
+     Steady open-loop minimum is above PWM 80 (not yet measured; run 2 rolled at 88 -> 0.11 m/s while
+     ramping down). Low speed needs closed loop (PI raises PWM as speed sags) + re-kick.
+     Firmware speed sensing ends at ~0.03 m/s (10.3 mm slot, 350 ms timeout).
+  Long hold PWM 88 (log data/esp32_logs/long_hold_88.csv): fwd 0.09 m/s for 12.7 s / 1.14 m, sagging
+    0.093 -> 0.075, then STALL; rev 0.089 m/s for 13.7 s / 1.22 m, still rolling (track ended).
+  -> Steady open-loop minimum ~0.08-0.09 m/s at PWM ~88 (near the edge).
+  -> FEED-FORWARD for the firmware (rolling, 0.085-0.40 m/s, fwd ~= rev): PWM ~= 75 + 155 * speed

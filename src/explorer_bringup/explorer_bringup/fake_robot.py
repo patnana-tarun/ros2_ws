@@ -27,7 +27,8 @@ import time
 
 from explorer_bringup.esp32_bridge import checksum
 
-LIDAR_X = 0.079                             # laser_frame ahead of base_footprint (URDF)
+LIDAR_X = 0.045                             # laser_frame ahead of base_footprint (URDF real_lidar:=true)
+X2_ZERO_DEG = 180.0                         # the real X2's 0 deg faces the rover's BACK (robot.yaml offset 180)
 # World walls (m): a 9 x 6 m room, a wall with a doorway, a box, a pillar. Robot starts at 0,0.
 WORLD = [((-1.0, -2.0), (8.0, -2.0)), ((8.0, -2.0), (8.0, 4.0)), ((8.0, 4.0), (-1.0, 4.0)),
          ((-1.0, 4.0), (-1.0, -2.0)),
@@ -190,7 +191,7 @@ class FakeRobot:
             for a in raw:
                 d = 0.0
                 for _ in range(3):
-                    r = raycast(lx, ly, self.th - math.radians(a + x2_correction(d)))
+                    r = raycast(lx, ly, self.th + math.radians(X2_ZERO_DEG - a - x2_correction(d)))
                     d = 0.0 if r is None or r < 0.12 else r * 1000
                 dists.append(d + random.gauss(0, 5) if d else 0.0)
             out.append(x2_packet(0, raw, dists))

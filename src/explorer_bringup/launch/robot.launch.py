@@ -42,7 +42,8 @@ def lidar(context):
                                   'reversion': False, 'inverted': True, 'auto_reconnect': True,
                                   'fixed_resolution': True, 'invalid_range_is_inf': True}])]
     return [Node(package='explorer_bringup', executable='x2_lidar', output='screen',
-                 parameters=[ROBOT_YAML, {'port': port}])]
+                 # X2 off while the ESP32 resets / calibrates its gyro (X2 vibration -> REJECTED)
+                 parameters=[ROBOT_YAML, {'port': port, 'pause_topic': '/esp32/ready'}])]
 
 
 def generate_launch_description():
@@ -50,6 +51,10 @@ def generate_launch_description():
         DeclareLaunchArgument('mock', default_value='false',
                               description='true = no hardware (simulated ESP32, no LiDAR)'),
         DeclareLaunchArgument('esp_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('imu_up', default_value='true',
+                              description='real rover: ICM-20948 chip Z up; use false with fake_robot'),
+        DeclareLaunchArgument('real_lidar', default_value='true',
+                              description='real rover LiDAR mount in the URDF; false = old sim position'),
         DeclareLaunchArgument('lidar', default_value='x2', description='x2 | ydlidar | none'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB1'),
 
@@ -57,7 +62,9 @@ def generate_launch_description():
             package='robot_state_publisher',
             executable='robot_state_publisher',
             parameters=[{'robot_description': ParameterValue(
-                Command(['xacro ', os.path.join(DESC, 'urdf', 'explorer.urdf.xacro')]),
+                Command(['xacro ', os.path.join(DESC, 'urdf', 'explorer.urdf.xacro'),
+                         ' imu_up:=', LaunchConfiguration('imu_up'),
+                         ' real_lidar:=', LaunchConfiguration('real_lidar')]),
                 value_type=str)}],
             output='screen',
         ),

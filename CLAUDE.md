@@ -14,7 +14,26 @@ over a lossy BATMAN-adv mesh, holds the robot's URDF/Gazebo model, and explores 
 | `src/mesh_nodes`           | ament_python | `explorer_relay_node` (exe `explorer_relay`), launch + YAML |
 | `src/explorer_description` | ament_cmake  | URDF/xacro, Gazebo Harmonic launch, cave world generator, wheel+IMU EKF config |
 | `src/explorer_exploration` | ament_python | frontier/TAD exploration nodes, Nav2 + SLAM Toolbox params, bringup launch |
-| `src/explorer_bringup`     | ament_python | real robot: Pi nodes `esp32_bridge` + `x2_lidar`, robot launch, ESP32 firmware in `firmware/explorer_esp32/` (motors, encoders, ICM-20948) |
+| `src/explorer_bringup`     | ament_python | real robot: Pi nodes `esp32_bridge` + `x2_lidar`, robot launch, ESP32 firmware: CURRENT = `firmware/explorer_rover_esp32/` (as-built StemVolt rover, see `firmware/CLAUDE.md`); `firmware/explorer_esp32/` = older Oct-28 design |
+
+## ESP32 low-level controller (moved here 2026-12-08)
+Session notes, hardware truth, test history and next steps: **`src/explorer_bringup/firmware/CLAUDE.md`** (read it first
+for any ESP32 / motor / encoder / IMU / odometry work). Tools: `tools/rover_esp32/`, wiring + hardware lists: `docs/esp32/`,
+new logs: `data/esp32_logs/`, firmware backups: `data/esp32_fw_backups/`.
+Status 2026-12-15: Pi at fyp@10.69.97.79. Straight driving 0.05-0.30 m/s OK; turns weak (spins and arcs turn
+4-33 % of the command, left spins stall), ESP32 went silent once in a left arc (cause open), motor supply
+cut out after ~16 runs. SLAM mapping on the Pi + laptop RViz over Wi-Fi works. See firmware/CLAUDE.md "Where we are".
+Status 2026-12-11: rover drives through ROS on the Pi (esp32_bridge + EKF + robot_state_publisher PASS, ~/explorer_ws on
+the Pi, local-only ROS env in Pi ~/rover_tests/env.sh). Speed tuning + track_width calibration DEFERRED to Nav2 tuning
+(ideas: stall boost + kick start, see firmware/CLAUDE.md "Where we are"). LiDAR X2 on the Pi steps 0-5 PASS
+(2026-12-11: by-path ports, URDF `real_lidar`, angle_offset 180, /esp32/ready pauses the X2 during gyro calibration).
+Next: mesh + laptop RViz, then mapping.launch.py with teleop.
+Status 2026-12-08: CURRENT firmware `explorer_rover_esp32` speaks the SAME line protocol as `esp32_bridge.py` /
+`fake_robot.py` / `esp32_check` (`S,<l>,<r>*HH` in, 50 Hz `T,...*HH` out, `G`, 0.5 s watchdog); debug CSV until the first
+`S`. Odometry validated on the ESP32 (wheel Ø effective 65.7 mm, track 0.188 m, IMU ICM-20948 chip Z UP). Before running
+the bridge on the real rover: `config/robot.yaml` wheel_radius → 0.03285, calibrate effective track_width on the floor,
+and fix the URDF imu_link orientation (chip faces UP; fake_robot assumes DOWN). Speed PI tuning is paused (must finish
+before Nav2); the rover cannot hold speeds below ~0.2 m/s yet.
 
 ## Commands
 
@@ -56,9 +75,10 @@ ros2 run explorer_exploration manual_drive
 
 # Real robot, on the Pi
 ros2 launch explorer_exploration bringup.launch.py sim:=false rviz:=false
+ros2 launch explorer_exploration real_explore.launch.py esp_port:=... lidar_port:=...   # REAL autonomy on the Pi (Nav2 composed); Pi: ~/rover_tests/explore_start.sh / explore_stop.sh
 ros2 launch explorer_bringup robot.launch.py mock:=true          # drivers only, no hardware
 ros2 launch explorer_bringup robot.launch.py esp_port:=/dev/serial/by-path/... lidar_port:=...   # lidar:=none|x2|ydlidar
-arduino-cli compile --fqbn esp32:esp32:esp32 src/explorer_bringup/firmware/explorer_esp32    # ESP32 firmware (add --upload -p PORT)
+arduino-cli compile --fqbn esp32:esp32:esp32doit-devkit-v1 src/explorer_bringup/firmware/explorer_rover_esp32   # CURRENT ESP32 firmware (upload: arduino-cli upload ... -p /dev/ttyUSB0)
 ros2 run explorer_bringup hw_selftest --all       # real-robot software, no hardware: must end "0 failed"
 ros2 launch explorer_bringup mapping.launch.py rviz:=true esp_port:=... lidar_port:=...   # HARDWARE GOAL: robot + LiDAR + SLAM, drive by hand (manual_drive -p topic:=/cmd_vel)
 ros2 run explorer_bringup fake_robot              # simulated ESP32 + X2; then esp_port:=socket://localhost:47001 lidar_port:=socket://localhost:47002
@@ -125,6 +145,8 @@ ros2 launch explorer_exploration explore.launch.py           # only frontier_tad
 Review reports for Overleaf (pdfLaTeX + BibTeX). Every review copies `reports/review_3/` and
 follows `reports/FORMAT_GUIDE.md` (the Amrita template in `reports/reference/`, exactly). Figures:
 `reports/review_3/scripts/*.py`. Local build: `~/.local/tinytex/.TinyTeX/bin/x86_64-linux/pdflatex`.
+Journal paper (IEEEtran, communication first, from Review 3): `reports/journal_paper/`; its notes are in
+`docs/log/2026-12-08.md`.
 
 ## Documentation: `docs/` is an Obsidian vault and the single source of truth
 

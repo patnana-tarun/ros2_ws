@@ -1,0 +1,80 @@
+ROVER TESTS ON THE PI  (~/rover_tests on the Pi, master copy: laptop ~/ros2_ws/tools/rover_pi)
+=====================================================================================
+Run on the Pi:   ssh fyp@10.91.121.79   then   cd ~/rover_tests
+Update the Pi from the laptop:   ~/ros2_ws/tools/rover_pi/deploy_to_pi.sh [pi_address]
+Logs: ~/rover_tests/logs/<test>_<date>_<time>.csv   (the Pi clock may be wrong - names stay unique)
+PORTS (env.sh): by USB socket, NOT by-id (ESP32 and X2 are both CP2102 serial 0001 -> by-id collides):
+  ESP32 = blue USB 3 top ($ESP_PORT), X2 LiDAR = black USB 2 top ($LIDAR_PORT). Keep them in these sockets.
+Firmware needed on the ESP32: main firmware explorer_rover_esp32 (step 6, S/T protocol).
+Opening the port resets the ESP32 (~3.5 s boot + gyro calibration: rover STILL).
+10 k pull-downs on GPIO 25/33 are fitted -> motor power may be ON while the ESP32 resets.
+
+NO-ROS TESTS (raw serial)
+ test              setup                      what / pass
+ ----------------- -------------------------- ---------------------------------------------------
+ ./check_esp32.py  anything, no motion        ESP32 boots? "BOOTED OK", IMU OK, gyro calibrated
+ ./drive.py [v s]  wheels LIFTED, power ON    all wheels at v (0.3) for s (5) s; 4 wheels ~equal,
+                                              stop < 0.5 s, no FAULT
+ ./fwd_rev.py      wheels LIFTED, power ON    forward 5 s + backward 5 s (--fwd-only); all 4 ~equal
+ ./sides.py        wheels LIFTED, power ON    left only -> LF+LR move, RF+RR 0; right only -> RF+RR
+ ./spin_lifted.py  wheels LIFTED, power ON    left spin + right spin; encoders mirror each other.
+                                              WATCH the middle wheels (no encoders)
+ ./pwm_steps.py    wheels LIFTED, power ON    open loop PWM 90..190; per-wheel speed + slot period.
+                                              Slow everywhere = weak motor battery
+ LOW-SPEED TUNING (FLOOR, power ON, >= 1.5 m clear front AND back; each has --dry = nothing turns)
+ ./low_speed_ramp.py  open loop PWM up until it rolls, then down: start PWM vs lowest rolling PWM
+ ./kick_hold.py       open loop kick (112, 0.4 s) then short holds 92..70 (holds too short: coast-down!)
+ ./long_hold.py [--pwm 88]  kick, then ONE PWM until stall / 1.2 m: the real steady speed at that PWM
+ ./step_test.py [--leg-m 1.4 --max-s 30]   CLOSED LOOP (kick+PI firmware) 0.05/0.10/0.15/0.30 m/s fwd+rev:
+                      settle, error, L/R, re-kicks per leg; ends near the start. Full motor pack first!
+
+ROS TESTS (start esp32_bridge themselves, Pi-only ROS graph, retry if the ESP32 does not start)
+ ./ros_check.sh    power may be OFF           /wheel/odom + /imu ~50 Hz, gyro ~0, accel z ~+9.8
+ ./imu_turn.sh     power OFF, upright          turn 90 deg LEFT by hand + back: +90 then ~0 deg
+AUTONOMOUS EXPLORATION (SLAM + Nav2 + frontier/TAD, all on the Pi; THE ROVER DRIVES ITSELF):
+ MINUTES=5 ./explore_start.sh [--peer laptop_ip]   rover STILL ~15 s; Nav2 active ~20 s later; auto stop after 5 min
+ ./explore_stop.sh NAME      halts the rover, saves ~/maps/NAME.*, stops everything (--nosave: just stop)
+ log: logs/explore_last.log  (grep -E 'Sending goal|Reached|FAULT|ERROR')
+ BAG=1 ...                   also records the drive chain to logs/bag_<time>; laptop: python3 analyze_explore_bag.py BAG
+MAPPING (SLAM on the Pi, no mesh needed):
+ ./mapping_start.sh          rover STILL ~15 s; starts robot+EKF+X2+SLAM Toolbox + map picture, keeps running
+ drive (laptop terminal):    ssh -t fyp@<pi> ~/rover_tests/drive_keys.sh   w fwd, x rev, a/d arcs,
+                             q/e spin (avoid), s/space STOP, Esc quit; auto stop after 8 s without a key
+ live map (laptop):          ~/ros2_ws/tools/rover_pi/watch_map.sh   (copies logs/map_live.png every 3 s)
+ ./mapping_stop.sh NAME      saves ~/maps/NAME.pgm/.yaml/.posegraph/.data, then stops everything
+ OVER THE MESH (BATMAN-adv bat0, Pi 192.168.123.2 -> laptop 192.168.123.1; discovery server ON THE PI):
+   1 laptop:  sudo ~/demo_com/start-mesh.sh     then Pi: sudo ~/demo_com/start-mesh.sh (syncs the Pi clock)
+   2 laptop:  ssh -t fyp@192.168.123.2 ~/rover_tests/mesh_drive.sh
+              ONE command: discovery server + SLAM + explorer_relay (sending) + drive keys; on Esc asks
+              keep running / s save map + stop / x stop without saving. Re-run = straight back to the keys.
+   3 laptop:  ~/ros2_ws/tools/rover_pi/mesh_collect.sh start --st [--laptop-at X,Y]   (2nd laptop terminal;
+              --st = single-threaded receiver = true latency; without it the original multi-threaded one)
+              clock check (< 5 ms) + receiver (~/mesh_rx_ws, unchanged) + Pi distance_logger.py, 1 row/s each
+              stays in the terminal: LIVE view 1 line/s (PDR, latency, jitter, kB/s, hop, TQ, distances);
+              Ctrl+C there = stop + save  (or: mesh_collect.sh stop  from another terminal)
+              -> data/mesh_results_pi_to_laptop/merged_<stamp>.csv + .xlsx (metrics + odom_dist_m, path_m,
+              slam_dist_m, speed_mps, map_gap_s). Any CSV -> .xlsx (columns A, B, C...): csv_to_xlsx.sh FILE.csv
+   RViz:      source ~/ros2_ws/tools/rover_pi/laptop_mesh_env.sh; rviz2      receiver: laptop_mesh.sh status|stop
+ ./system_check.sh [soak_s] [--no-drop]   ONE-COMMAND CHECK of everything, power OFF, rover STILL:
+                   preflight -> mapping.launch.py (robot+EKF+X2+SLAM) -> nodes/rates/TF/map -> REAL ESP32
+                   USB drop (unbind/bind: X2 must pause, gyro re-calibrate, /scan resume, odom no jump)
+                   -> soak (120 s) -> clean stop. Ends "SYSTEM CHECK: N passed, M failed" + "ALL PASS"
+ ./lidar_offset.sh [deg]  X2 only, power may be OFF   objects within 1.2 m + flat-face perpendicular angle;
+                                              after calibration (robot.yaml 180.0): front 0, left +90
+ ./robot_check.sh [s]  power OFF, rover STILL 15 s   robot.launch.py lidar:=x2 (bridge+EKF+RSP+X2, by-path
+                                              ports, retry): rates, TF odom->laser_frame, then watches
+                                              under-voltage / USB / FAULT for s (300) seconds
+ ./lidar_check.sh [s]  X2 only, power may be OFF   x2_lidar + /scan summary every 5 s (ROS angles: 0 front,
+                                              +90 left, -90 right); pass ~11 Hz, 360 ranges, ~200 valid
+ ./arc_test.py [track]  FLOOR, ~1.5 m clear, power ON: 6 arcs at Nav2 rates (v 0.15-0.20, w 0.3-0.6), each
+                   forward then back along the same curve; per-wheel speeds + gyro vs command + eff. track
+ ./spin_wheels.py [track]   FLOOR, power ON: same 6 spins, raw serial, PER-WHEEL speeds + gyro + eff. track
+ ./spin_test.sh [track] [--arc]
+                   FLOOR, >= 1.5 m clear, no cables off the rover, power ON, hands off 15 s
+                   6 spins (L/R at 1.0, 1.5, 2.0 rad/s). Result line "EFFECTIVE TRACK at 2.0 rad/s".
+                   Then ./analyze_spin.py logs/spin_<...>.csv for the timeline.
+
+Results so far (2026-12-10): right spins on a fresh battery 0.37-0.38 m; both directions on a
+weak battery ~0.53 m; left/right swapped strength from run to run (cable / floor / weight).
+Per-wheel floor spins (spin_wheels.py): in LEFT spins LF and RR stop (0.000) on the floor -> suspect LF/RR axle play.
+Track-width + speed tuning DEFERRED to Nav2 tuning (ideas: stall boost when encoders read 0, kick start).

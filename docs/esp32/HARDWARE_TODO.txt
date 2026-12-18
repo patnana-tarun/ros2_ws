@@ -1,0 +1,48 @@
+EXPLORER ROVER - HARDWARE FIX LIST (ESP32 freeze / motor noise)
+Written 2026-12-07. Do these before the final build (and before Nav2).
+
+WHY
+- ESP32 still freezes now and then when motors start/stop/reverse, even with
+  the laptop charger unplugged. Seen with BOTH the old diag_check and the new
+  main firmware -> the cause is power/ground/transients, not the code.
+  (14:32 new fw froze in 's'; 14:39 old diag froze at step 2; 14:45 passed.)
+- When the ESP32 hangs or resets, its pins float -> the L298N enable inputs can
+  float HIGH -> motors may keep running with nothing in control. UNSAFE.
+
+FIX LIST (in order of priority)
+!! 15:27 on the floor: motor noise killed the ESP32 serial RX (data kept coming out, but no key,
+   not even 'x', was accepted until a reset). Only the firmware watchdog could stop the rover.
+   -> do items 1-3 before more floor runs.
+[x] 1. 10 kOhm pull-DOWN resistor on each enable line: GPIO 25 -> GND, GPIO 33 -> GND.  (FITTED 2026-12-09)
+       (Safety: motors OFF whenever the ESP32 resets or hangs.)
+[ ] 2. 100 uF electrolytic + 100 nF ceramic across the ESP32 power input
+       (VIN/5V to GND, as close to the board as possible). Watch the polarity.
+[ ] 3. Star ground: each of the 3 L298N drivers gets its OWN GND wire to the
+       motor battery minus point. ESP32 GND joins at that same star point with
+       one wire. No daisy-chaining driver GNDs through each other.
+[ ] 4. 330 Ohm series resistor in each of the 6 control lines, placed at the ESP32 end:
+       GPIO 25, 33 (PWM) and 14, 13, 26, 27 (IN pins).
+[ ] 5. Tug-test every GND screw terminal (a loose right-side GND caused freezes before).
+[ ] 6. Keep encoder wires away from motor wires; twist each motor's wire pair.
+
+[ ] 6b. LR MOTOR (left rear) getting worse - check FIRST, it blocks speed tuning:
+       14:53 test: LR did not turn at all for 20 s of 'w' (PWM 120), started 3 s late in 's',
+       ran at ~0.23 m/s vs ~0.53 for the others (slot period 45 ms vs 18.6 ms). Earlier today it ran
+       ~0.52. Its encoder hand-turn was OK (20 rising/rev). Check: does the wheel turn by hand freely
+       (gearbox bind / rubbing)? LR motor wires + 0.1 uF cap solder joints, its L298N screw terminals.
+
+LATER / OPTIONAL
+[ ] 7. Scope check: ESP32 3V3 vs ESP32 GND, single-shot trigger on a dip (~3.0 V),
+       run diag_check key 2 (LEFT REV start). Dip = supply problem (item 2);
+       clean = ground/coupling problem (items 3, 4).
+[ ] 8. Power the ESP32 from the rover (Pi USB or its own 5 V buck) instead of the
+       laptop USB, then remove the "laptop on battery" rule. Or use a USB isolator.
+[ ] 9. 74HC14 Schmitt trigger on the 4 encoder outputs (cleaner edges; the software
+       300 us filter already works, so this is nice-to-have).
+[ ] 10. Planned power items still open: 5 A fuse (motor pack), 3 A fuse (Pi pack),
+        switches, battery-sense dividers 100 k + 27 k on ADC1 pins (GPIO 34/35/36/39).
+
+PASS CHECK AFTER THE FIXES
+- diag_check full `g` passes 3 times in a row with NO freeze (laptop on battery).
+- Main firmware test 3 (w/s/a/d, 20 s each) passes with NO freeze.
+- With the ESP32 held in reset (press EN), motors do NOT turn when the motor battery is on.

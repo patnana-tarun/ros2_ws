@@ -1,0 +1,147 @@
+EXPLORER ROVER - PIN & WIRING CONNECTIONS (as built)
+Last updated: 2026-12-07 22:25
+Source: CLAUDE.md + tests today. Items marked [?] are NOT confirmed - check on the rover.
+Firmware that uses this map: firmware/explorer_rover_esp32/explorer_rover_esp32.ino (was explorer_rover_test5_pi.ino) and esp32_tests/diag_check.
+
+====================================================================
+1. CONTROLLER
+====================================================================
+Board      : ESP32 DOIT DevKit V1
+Power now  : laptop USB only (5 V from USB). Final: from the rover [? not decided: Pi USB or own 5 V buck]
+Serial     : USB, 115200 baud, /dev/ttyUSB0 on the laptop
+On-board LED: GPIO 2 (used as a 2 Hz heartbeat in tests/diag_check only)
+
+====================================================================
+2. ESP32 PIN MAP
+====================================================================
+GPIO | Direction | Connected to                                  | Notes
+-----+-----------+-----------------------------------------------+-------------------------------
+ 25  | out (PWM) | LEFT  side enable: ENA/ENB of the 3 left      | LEDC ch 0, 5 kHz, 8-bit,
+     |           | motor channels (all 3 wired together)         | MAX_DUTY 191
+ 14  | out       | LEFT  side IN1 (all 3 left channels)          | IN wires are physically crossed
+ 13  | out       | LEFT  side IN2 (all 3 left channels)          | between sides vs. the original
+ 33  | out (PWM) | RIGHT side enable: ENA/ENB of the 3 right     | plan -> fixed in SOFTWARE
+     |           | motor channels (all 3 wired together)         | (see note A). LEDC ch 1
+ 26  | out       | RIGHT side IN3 (all 3 right channels)         |
+ 27  | out       | RIGHT side IN4 (all 3 right channels)         |
+ 16  | in        | Encoder LF (left front)  - module DO pin      | INPUT_PULLUP
+ 17  | in        | Encoder LR (left rear)   - module DO pin      | INPUT_PULLUP
+ 21  | in        | Encoder RF (right front) - module DO pin      | INPUT_PULLUP (I2C SDA default
+ 22  | in        | Encoder RR (right rear)  - module DO pin      |  pins 21/22 are therefore TAKEN)
+ 18  | -         | IMU SPI SCK   (reserved, not in code yet)     |
+ 19  | -         | IMU SPI MISO  (reserved, not in code yet)     |
+ 23  | -         | IMU SPI MOSI  (reserved, not in code yet)     |
+  5  | -         | IMU SPI CS    (reserved, not in code yet)     | boot-strap pin (see section 7)
+  2  | out       | On-board LED                                  | diag heartbeat only
+ 34  | in only   | FREE - planned battery sense (ADC1)           | no internal pull-up
+ 35  | in only   | FREE - planned battery sense (ADC1)           | no internal pull-up
+ 36  | in only   | FREE (ADC1, "VP")                             | no internal pull-up
+ 39  | in only   | FREE (ADC1, "VN")                             | no internal pull-up
+ GND | -         | (1) junction: motor battery - + all 3 L298N GND
+     |           | (2) junction: encoder modules - + IMU -       | see section 5
+
+Note A (2026-12-06): the left drivers' IN wires sit on GPIO 14/13 and the right
+drivers' IN wires on GPIO 26/27 (crossed vs. the original plan). Found with
+tests/diag_check probes A/B (both = 0 edges after the fix). Not rewired.
+
+Motor direction logic (firmware, INVERT_LEFT = INVERT_RIGHT = false):
+  forward : IN1/IN3 = HIGH, IN2/IN4 = LOW
+  reverse : IN1/IN3 = LOW,  IN2/IN4 = HIGH
+  stop    : both LOW, PWM 0 (coast)
+
+====================================================================
+3. MOTORS AND DRIVERS
+====================================================================
+Chassis : StemVolt 6WD tank kit, skid-steer, 3 motors per side, wheels 63 mm nominal (EFFECTIVE 65.7 mm on the floor, calibrated 2026-12-08)
+Motors  : 6 x BO motor, rated 9 V (run 3-12 V)
+Drivers : 3 x L298N, ONE motor per channel (6 channels). No STBY pin. ~2 V drop.
+
+Side  | Motors     | Encoder on | PWM pin | IN pins
+------+------------+------------+---------+---------
+LEFT  | LF, LM, LR | LF, LR     | 25      | 14 / 13
+RIGHT | RF, RM, RR | RF, RR     | 33      | 26 / 27
+Middle wheels (LM, RM) have NO encoder.
+
+[?] Which L298N board / channel drives which motor (driver 1/2/3, OUT1-2 or OUT3-4).
+[?] L298N on-board 5 V regulator jumper: fitted or removed.
+
+Installed noise parts:
+  - 0.1 uF (104) ceramic across each motor's terminals
+  - 1000 uF 25 V electrolytic at each L298N +12 V input (polarity!)
+
+====================================================================
+4. ENCODERS
+====================================================================
+Type    : single-channel slotted (LM393 comparator modules), output DO used
+Disc    : 20 slots -> 20 rising / 40 both-edge counts per wheel turn
+Firmware: hardware timer polls the 4 pins every 50 us, a level counts only
+          after 300 us stable, both edges counted (40/rev, ~4.95 mm/count).
+          No encoder interrupts. Direction = commanded/applied motor direction.
+Module pins: VCC [? supply source not recorded: ESP32 3V3 or 5 V?]
+             GND -> ESP32 GND junction (2)
+             DO  -> GPIO 16 / 17 / 21 / 22 (LF / LR / RF / RR)
+             AO  -> not used
+Wiring  : encoder wires run to the corner wheels next to the motor leads
+          (suspected noise pickup - see HARDWARE_TODO item 6).
+Pin map confirmed by hand-turn test 2026-12-07 (rover facing the other way earlier
+caused a false "swap" scare - the map above is correct).
+
+====================================================================
+5. POWER AND GROUND
+====================================================================
+Two separate 3S Li-ion packs (12.6 V full, 11.1 V nominal), each with its own 3S BMS.
+NEVER join the two + terminals. Grounds ARE shared (ESP32, drivers, Pi).
+
+Pack        | Cells      | Feeds
+------------+------------+---------------------------------------------
+Motor pack  | 2200 mAh   | -> + of all 3 L298N (+12 V / VS)
+Pi pack     | 2600 mAh   | -> XY-3606 buck -> 5 V -> Raspberry Pi
+
+Ground as built:
+  ESP32 GND #1 -> junction: motor battery - + all 3 L298N GND
+  ESP32 GND #2 -> junction: encoder modules - + IMU -
+  ESP32 also gets GND through the laptop USB cable.
+
+Rules learned 2026-12-07:
+  - Motor tests ONLY with the laptop charger UNPLUGGED (ground loop through the
+    charger caused ESP32 freezes), until the ESP32 is powered from the rover.
+  - A loose right-side GND wire caused freezes -> tug-test GND screw terminals.
+
+Planned (not installed yet) - see HARDWARE_TODO.txt:
+  - 10 k pull-down GPIO 25 -> GND and GPIO 33 -> GND
+  - 100 uF + 100 nF at the ESP32 power input
+  - star ground: each L298N its own GND wire to motor battery -
+  - 330 R series resistor in each of the 6 control lines (25, 33, 14, 13, 26, 27)
+  - 5 A fuse (motor pack), 3 A fuse (Pi pack), switches
+  - battery sense: 100 k (top) + 27 k (bottom) divider -> GPIO 34 / 35
+    (12.6 V -> 2.68 V at the pin; 10.0 V -> 2.13 V)
+  - Pi should shut down at ~10 V on its pack
+
+====================================================================
+6. OTHER DEVICES
+====================================================================
+IMU     : on SPI (pins in section 2). [? model: SparkFun ICM-20948 or MPU6500/9250-type
+          board - confirm before IMU code]. Magnetometer not needed.
+LiDAR   : YDLIDAR X2 -> USB on the Raspberry Pi (tested on the laptop only so far).
+          [? mounting position / angle offset not measured yet]
+Pi      : [? exact Raspberry Pi model] - ESP32 <-> Pi link planned over USB serial
+          (`v <lin> <ang>` in, odometry out).
+Relays  : Raspberry Pi Zero 2 W nodes (BATMAN-adv mesh, 192.168.123.x) - not wired to the rover.
+
+====================================================================
+7. PINS TO AVOID FOR NEW WIRING (ESP32)
+====================================================================
+  0, 2, 5, 12, 15 : boot-strap pins (5 is already IMU CS, 2 is the LED)
+  6 - 11          : connected to the on-board flash - never use
+  34, 35, 36, 39  : input only, no pull-ups (fine for ADC / battery sense)
+  21, 22          : taken by encoders (no default I2C)
+
+====================================================================
+8. OPEN QUESTIONS (fill in when checked)
+====================================================================
+[ ] Encoder module VCC: from ESP32 3V3 or 5 V?
+[ ] L298N driver/channel -> motor mapping, and 5 V regulator jumpers
+[ ] IMU board model
+[ ] How the ESP32 will be powered in the final build
+[ ] Raspberry Pi model
+[ ] What changed before the ~80x boot-loop reset at 15:43 (EN / supply wiring?)

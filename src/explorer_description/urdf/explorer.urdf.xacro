@@ -270,10 +270,23 @@
       <origin xyz="0 0 ${lidar_h/2}" rpy="0 0 0"/>
     </xacro:cyl_inertial>
   </link>
+  <!-- real_lidar:=true (real StemVolt rover, measured by Hansika 2026-12-11): X2 scan centre 45 mm ahead
+       of the middle-wheel axle line (= base_link), on the centre line, scan plane 197.5 mm above the floor.
+       Yaw 0 here: the X2's own 0 deg direction is corrected ONLY by x2_lidar angle_offset_deg (robot.yaml).
+       Default false = the old Kit4Curious plate position (Gazebo keeps working unchanged). -->
+  <xacro:arg name="real_lidar" default="false"/>
+  <xacro:property name="lidar_real_x"     value="0.045"/>
+  <xacro:property name="lidar_real_y"     value="0.0"/>
+  <xacro:property name="lidar_real_floor" value="0.1975"/>  <!-- floor -> scan plane -->
   <joint name="lidar_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lidar_link"/>
-    <origin xyz="${plate_l/2 - lidar_back} 0 ${plate_top_z}" rpy="0 0 0"/>
+    <xacro:if value="$(arg real_lidar)">
+      <origin xyz="${lidar_real_x} ${lidar_real_y} ${lidar_real_floor - wheel_r - lidar_h}" rpy="0 0 0"/>
+    </xacro:if>
+    <xacro:unless value="$(arg real_lidar)">
+      <origin xyz="${plate_l/2 - lidar_back} 0 ${plate_top_z}" rpy="0 0 0"/>
+    </xacro:unless>
   </joint>
 
   <link name="laser_frame"/>
@@ -315,10 +328,20 @@
       <material name="blue"/>
     </visual>
   </link>
+  <!-- imu_up:=true (real StemVolt rover, 2026-12-08): SparkFun ICM-20948, chip Z axis UP (accZ = +1 g,
+       CCW turn = +gz). Its x/y direction on the plate is not recorded; the EKF only uses the yaw rate
+       (ekf.yaml imu0_config), which needs only Z up. Default false = the chip-down layout above
+       (Gazebo + fake_robot keep working unchanged). -->
+  <xacro:arg name="imu_up" default="false"/>
   <joint name="imu_joint" type="fixed">
     <parent link="base_link"/>
     <child link="imu_link"/>
-    <origin xyz="0 0 ${plate_top_z - plate_t}" rpy="${pi} 0 ${pi/2}"/>
+    <xacro:if value="$(arg imu_up)">
+      <origin xyz="0 0 ${plate_top_z - plate_t}" rpy="0 0 0"/>
+    </xacro:if>
+    <xacro:unless value="$(arg imu_up)">
+      <origin xyz="0 0 ${plate_top_z - plate_t}" rpy="${pi} 0 ${pi/2}"/>
+    </xacro:unless>
   </joint>
 
   <!-- Gazebo Harmonic: drive, joint states, LiDAR, IMU -->
