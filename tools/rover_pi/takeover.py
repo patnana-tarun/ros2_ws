@@ -12,6 +12,9 @@ Keys (fixed presets, like drive_keys.py; the rover cannot hold speeds below ~0.2
 Auto STOP after 8 s without a key (still in manual: Nav2 resumes only when you quit).
 Commands go to /cmd_vel_nav (velocity smoother + collision monitor still stop the rover at obstacles);
 --direct sends to /cmd_vel instead (no collision monitor: for when it blocks, e.g. stale LiDAR).
+FALLBACK: if nothing at all comes out on /cmd_vel for 1 s while you drive (Nav2's velocity smoother /
+collision monitor frozen, as in the 2026-12-19 mesh run), it switches to /cmd_vel by itself and says so.
+(A collision-monitor STOP still publishes zeros on /cmd_vel, so it does not trigger the fallback.)
 Args: ./takeover.py [--direct] [speed=0.25] [arc_rad_s=0.5] [spin_rad_s=1.0]"""
 import math, select, sys, termios, time, tty
 import rclpy
@@ -34,19 +37,31 @@ def main():
     if not sys.stdin.isatty():
         sys.exit('needs a terminal: ssh -t fyp@<pi> ~/rover_tests/takeover.sh')
     rclpy.init(); n = rclpy.create_node('takeover_keys')
-    topic = '/cmd_vel' if DIRECT else '/cmd_vel_nav'
-    pub = n.create_publisher(TwistStamped, topic, 10)
+    pubs = {t: n.create_publisher(TwistStamped, t, 10) for t in ('/cmd_vel_nav', '/cmd_vel')}
     ovr = n.create_publisher(Bool, '/manual_override', 10)
     tfb = Buffer(); TransformListener(tfb, n)
-    st = {'cmd': (0.0, 0.0), 'name': 'STOP', 'key_t': time.time(), 'goal': None}
+    st = {'cmd': (0.0, 0.0), 'name': 'STOP', 'key_t': time.time(), 'goal': None,
+          'topic': '/cmd_vel' if DIRECT else '/cmd_vel_nav', 'nz_t': None, 'out_t': 0.0}
+    n.create_subscription(TwistStamped, '/cmd_vel', lambda m: st.__setitem__('out_t', time.time()), 10)
     n.create_subscription(PoseStamped, '/best_goal', lambda m: st.__setitem__('goal', m), 10)
 
     def publish():
         m = TwistStamped(); m.header.stamp = n.get_clock().now().to_msg(); m.header.frame_id = 'base_footprint'
         m.twist.linear.x, m.twist.angular.z = st['cmd']
-        pub.publish(m)
+        pubs[st['topic']].publish(m)
+
+    def check_chain():
+        """Driving via /cmd_vel_nav but /cmd_vel silent for 1 s -> Nav2 is not passing commands: go direct."""
+        now = time.time()
+        moving = st['cmd'] != (0.0, 0.0)
+        st['nz_t'] = (st['nz_t'] or now) if moving else None
+        if (st['topic'] == '/cmd_vel_nav' and moving and now - st['nz_t'] > 1.0 and now - st['out_t'] > 1.0):
+            st['topic'] = '/cmd_vel'
+            print('\n!! Nav2 passes no commands (nothing on /cmd_vel for 1 s): DIRECT to /cmd_vel now '
+                  '- NO collision monitor, drive carefully', flush=True)
 
     n.create_timer(0.1, publish)
+    n.create_timer(0.2, check_chain)
     n.create_timer(0.2, lambda: ovr.publish(Bool(data=True)))
 
     def status():
@@ -64,11 +79,12 @@ def main():
             where += ' | rover (%.2f, %.2f)' % (x, y)
         except Exception:
             where += ' | rover pose: no map->base_footprint yet'
-        print('\r%-10s %s   ' % (st['name'], where), end='', flush=True)
+        print('\r%-10s %s%s   ' % (st['name'], where, ' [DIRECT]' if st['topic'] == '/cmd_vel' else ''),
+              end='', flush=True)
 
     n.create_timer(0.5, status)
     print('Keys' + __doc__.split('Keys', 1)[1].split('Commands go to')[0])
-    print('MANUAL: Nav2 goal cancelled, exploration paused. Commands -> %s\n' % topic)
+    print('MANUAL: Nav2 goal cancelled, exploration paused. Commands -> %s\n' % st['topic'])
     settings = termios.tcgetattr(sys.stdin)
     try:
         tty.setcbreak(sys.stdin.fileno())
@@ -88,6 +104,7 @@ def main():
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, settings)
         st['cmd'] = (0.0, 0.0)
         for _ in range(3):
+            pubs['/cmd_vel'].publish(TwistStamped())     # stop on both, whichever path is alive
             publish(); time.sleep(0.05)
         ovr.publish(Bool(data=False))            # coordinator resumes now (else after 1 s without heartbeat)
         time.sleep(0.2)

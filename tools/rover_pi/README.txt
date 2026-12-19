@@ -37,7 +37,10 @@ AUTONOMOUS EXPLORATION (SLAM + Nav2 + frontier/TAD, all on the Pi; THE ROVER DRI
  TAKE OVER (laptop):         ssh -t fyp@<pi> ~/rover_tests/takeover.sh [--direct]   Nav2 goal cancelled + exploration
                              paused while it runs; keys as drive_keys (w x a d q e, s STOP), shows the TAD goal
                              (distance, bearing); Esc = rover stops, Nav2 resumes with the next TAD goal (~1 s).
-                             Default via /cmd_vel_nav (collision monitor stays on); --direct = /cmd_vel
+                             Default via /cmd_vel_nav (collision monitor stays on); --direct = /cmd_vel. If nothing
+                             comes out on /cmd_vel for 1 s while driving (Nav2 frozen) it goes DIRECT by itself.
+ OVER THE MESH:              ./explore_start.sh --mesh   (discovery server + explorer_relay, as mapping_start --mesh);
+                             laptop: mesh_collect.sh start --st records with the comm score
  log: logs/explore_last.log  (grep -E 'Sending goal|Reached|FAULT|ERROR')
  BAG=1 ...                   also records the drive chain to logs/bag_<time>; laptop: python3 analyze_explore_bag.py BAG
 MAPPING (SLAM on the Pi, no mesh needed):
@@ -59,7 +62,7 @@ MAPPING (SLAM on the Pi, no mesh needed):
               -> data/mesh_results_pi_to_laptop/merged_<stamp>.csv + .xlsx (metrics + odom_dist_m, path_m,
               slam_dist_m, speed_mps, map_gap_s). Any CSV -> .xlsx (columns A, B, C...): csv_to_xlsx.sh FILE.csv
               COMM QUALITY (comm_score.py): Q = sum w*S of TF latency, TF PDR, map latency, map gap (1 = best).
-              Live view: Q (FINAL weights 0.25/0.15/0.20/0.40) + k (maps missed in a row) every second.
+              Live view: Q with all six weight sets (Qfin = FINAL 0.25/0.15/0.20/0.40) + k (maps missed) every second.
               Merged CSV: s_* terms + q_final, q_subjective, q_ahp, q_merec, q_critic, q_entropy per row;
               whole recording -> merged_<stamp>_score.txt + one row in comm_scores.csv
    RViz:      source ~/ros2_ws/tools/rover_pi/laptop_mesh_env.sh; rviz2      receiver: laptop_mesh.sh status|stop

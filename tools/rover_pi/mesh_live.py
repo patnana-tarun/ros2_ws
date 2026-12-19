@@ -36,13 +36,16 @@ def num(v, fmt):
     return fmt % v if isinstance(v, (int, float)) else '-'
 
 
-# Q = communication quality of this second (comm_score.py, FINAL weights 0.25 TF lat / 0.15 TF PDR /
-# 0.20 map lat / 0.40 map gap; 1 = best), k = maps missed in a row in the current gap.
+# Q = communication quality of this second (comm_score.py; 1 = best) with every weight set of the table:
+# Qfin (FINAL 0.25 TF lat / 0.15 TF PDR / 0.20 map lat / 0.40 map gap), Qsub, Qahp, Qmer, Qcri, Qent;
+# k = maps missed in a row in the current gap. The CSVs keep all six too (q_* columns, comm_scores.csv).
 # PDR, latency and kB/s are the receiver's ROLLING-WINDOW values: last 6 s (rolling_span_sec), new value every
 # 1 s; 'win' = window length (shorter only in the first 6 s of a recording). 'map' = a /map arrived in the
 # last 1 s (map_active), 'gap' = seconds between the last two map arrivals. hop/TQ = latest batctl poll (every 2 s).
-HDR = ('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %5s %2s | %7s %7s %7s %6s'
-       % ('time', 'win', 'PDR%', 'lat_avg', 'lat_max', 'kB/s', 'map', 'gap_s', 'hop', 'TQ', 'Q', 'k',
+QN = list(cs.WEIGHTS)                       # final, subjective, ahp, merec, critic, entropy
+QH = ' '.join('%5s' % {'final': 'Qfin', 'subjective': 'Qsub'}.get(n, 'Q' + n[:3]) for n in QN)
+HDR = ('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %s %2s | %7s %7s %7s %6s'
+       % ('time', 'win', 'PDR%', 'lat_avg', 'lat_max', 'kB/s', 'map', 'gap_s', 'hop', 'TQ', QH, 'k',
           'odom_d', 'slam_d', 'path', 'v'))
 if PI_CSV:
     threading.Thread(target=follow_distance, daemon=True).start()
@@ -82,8 +85,9 @@ try:
         ml = cs.f(r.get('map_latency_avg_ms'))
         last_ml = ml if not math.isnan(ml) else last_ml
         g = max(maps[1] - maps[0] if len(maps) == 2 else 0.0, time.time() - maps[-1]) if maps else math.nan
-        qq = cs.q(cs.row_terms(r.get('tf_latency_avg_ms'), r.get('tf_pdr_percent'), last_ml, g))
-        print('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %5.2f %2s | %7s %7s %7s %6s' % (
+        st = cs.row_terms(r.get('tf_latency_avg_ms'), r.get('tf_pdr_percent'), last_ml, g)
+        qq = ' '.join('%5.2f' % cs.q(st, nm) for nm in QN)
+        print('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %s %2s | %7s %7s %7s %6s' % (
             time.strftime('%H:%M:%S'), num(r.get('span_sec'), '%.0fs'),
             num(r.get('pdr_percent'), '%.1f'), num(r.get('latency_avg_ms'), '%.1f'),
             num(r.get('latency_max_ms'), '%.1f'),

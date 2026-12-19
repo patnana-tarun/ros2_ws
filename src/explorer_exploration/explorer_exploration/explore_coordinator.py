@@ -45,6 +45,11 @@ for two updates in a row, the LiDAR has already explored it: the goal is cancell
 and the next frontier is taken from where the robot is, instead of driving into the pocket and turning
 round. Frontier goals are often LiDAR shadows behind boulders that disappear on the way there.
 
+Request watchdog (request_timeout, 10 s; rover run 2026-12-19): a path check or a goal that Nav2 does not
+answer (accept or result of the check) within request_timeout is dropped and the next /best_goal is taken.
+Before, a frozen planner left the coordinator waiting forever (busy) and exploration silently stopped.
+A late answer to a dropped request is ignored (a late accepted goal is cancelled).
+
 Manual override: while `manual_drive` runs it publishes a heartbeat on
 /manual_override. On the first heartbeat this node cancels the current Nav2
 goal and stops sending goals; when heartbeats stop for override_timeout
@@ -107,6 +112,11 @@ class ExploreCoordinator(Node):
         self.precheck = self.get_parameter('precheck_path').value
         self.plan_client = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.precheck_fails = {}    # goal cell (0.5 m grid) -> failed pre-checks
+        self.declare_parameter('request_timeout', 10.0)
+        self.request_timeout = self.get_parameter('request_timeout').value
+        self.req = None             # (what, start time, seq) of the request Nav2 has not answered yet
+        self.req_seq = 0
+        self.create_timer(1.0, self.check_request)
         self.clear_global = self.create_client(ClearEntireCostmap, 'global_costmap/clear_entirely_global_costmap')
 
         self.declare_parameter('retrace_distance', 0.0)
@@ -252,18 +262,46 @@ class ExploreCoordinator(Node):
             req = ComputePathToPose.Goal()
             req.goal = msg
             req.use_start = False
-            self.plan_client.send_goal_async(req).add_done_callback(self.precheck_response)
+            seq = self.start_request('path check')
+            self.plan_client.send_goal_async(req).add_done_callback(lambda f: self.precheck_response(f, seq))
             return
         self.send_nav_goal(msg)
 
-    def precheck_response(self, future):
+    def start_request(self, what):
+        self.req_seq += 1
+        self.req = (what, self.get_clock().now().nanoseconds / 1e9, self.req_seq)
+        return self.req_seq
+
+    def current(self, seq):
+        """True if seq is the request still waited for (not dropped by check_request)."""
+        return self.req is not None and self.req[2] == seq
+
+    def check_request(self):
+        if self.req is None:
+            return
+        what, t0, _ = self.req
+        if self.get_clock().now().nanoseconds / 1e9 - t0 > self.request_timeout:
+            self.get_logger().warn(f'{what}: no answer from Nav2 in {self.request_timeout:.0f} s - '
+                                   'dropped (Nav2 busy or frozen), taking the next goal')
+            self.req = None
+            self.busy = False
+
+    def precheck_response(self, future, seq):
         handle = future.result()
+        if not self.current(seq):
+            if handle.accepted:
+                handle.cancel_goal_async()
+            return
         if not handle.accepted:
+            self.req = None
             self.send_nav_goal(self.goal)      # planner busy or refusing requests: let Nav2 decide
             return
-        handle.get_result_async().add_done_callback(self.precheck_result)
+        handle.get_result_async().add_done_callback(lambda f: self.precheck_result(f, seq))
 
-    def precheck_result(self, future):
+    def precheck_result(self, future, seq):
+        if not self.current(seq):
+            return
+        self.req = None
         res = future.result()
         if res.status == GoalStatus.STATUS_SUCCEEDED and len(res.result.path.poses) > 0:
             self.send_nav_goal(self.goal)
@@ -311,11 +349,17 @@ class ExploreCoordinator(Node):
         self.get_logger().info(
             f'Sending goal: ({msg.pose.position.x:.2f}, {msg.pose.position.y:.2f})')
 
+        seq = self.start_request('goal')
         send_goal_future = self.nav_client.send_goal_async(goal_msg)
-        send_goal_future.add_done_callback(self.goal_response_callback)
+        send_goal_future.add_done_callback(lambda f: self.goal_response_callback(f, seq))
 
-    def goal_response_callback(self, future):
+    def goal_response_callback(self, future, seq):
         goal_handle = future.result()
+        if not self.current(seq):           # dropped by check_request: a late acceptance is cancelled
+            if goal_handle.accepted:
+                goal_handle.cancel_goal_async()
+            return
+        self.req = None
         if not goal_handle.accepted:
             self.get_logger().warn('Goal rejected by Nav2')
             self.busy = False
