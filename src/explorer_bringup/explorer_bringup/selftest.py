@@ -215,7 +215,9 @@ def fake_robot_checks(slam):
             got = sorted(near)[1]
             if exp is None or abs(got - exp) > 0.08:
                 bad.append(f'{deg} deg: {got:.2f} vs {exp}')
-        report('/scan geometry against the fake world', len(scan.ranges) == 360 and not bad,
+        beams = int(re.search(r'^\s*beams:\s*(\d+)', open(os.path.join(
+            get_package_share_directory('explorer_bringup'), 'config', 'robot.yaml')).read(), re.M).group(1))
+        report('/scan geometry against the fake world', len(scan.ranges) == beams and not bad,
                '; '.join(bad) or '0/45/90/-90/180 deg within 8 cm')
 
         try:

@@ -216,6 +216,25 @@ const uint32_t KICK_DONE_COUNTS = 4;   // counts of the side's 2 encoders since 
 const uint32_t STALL_MS = 300;         // side silent this long while driven -> re-kick
 const int REKICK_LIMIT = 3;            // re-kicks allowed per window, the next stall = FAULT
 const uint32_t REKICK_WINDOW_MS = 4000;   // re-kicks come ~1 s apart (0.7 s kick + 0.3 s stall)
+// HEADING HOLD (2026-12-19): a straight command (both sides equal, same sign, >= HOLD_MIN_SPEED)
+// keeps the heading it started with, from the gyro: the sides drift apart on the floor (weak wheels,
+// weight), so equal wheel speeds alone curve. Correction dv (m/s) = KP*heading error - KD*yaw rate
+// + I, added to the right side and taken from the left (CCW = +); clamped to HOLD_MAX and to half
+// the side speed. Only with a calibrated gyro. Key 'y' toggles it on the bench.
+const float HOLD_KP = 0.6f;            // m/s per rad of heading error (5 deg -> 0.05 m/s)
+const float HOLD_KD = 0.04f;           // m/s per rad/s of yaw rate (damping)
+const float HOLD_KI = 0.3f;            // m/s per rad*s (removes a constant side mismatch)
+const float HOLD_I_MAX = 0.04f;        // m/s
+const float HOLD_MAX = 0.08f;          // m/s, total correction per side
+const float HOLD_MIN_SPEED = 0.05f;    // m/s, slower straight commands are not held
+const float HOLD_STRAIGHT_TOL = 0.005f; // m/s, |left - right| below this = a straight command
+bool headingHold = true;
+bool gyroCalOk = false;                // last gyro calibration accepted
+bool holdOn = false;
+int holdDir = 0;
+float holdYaw = 0.0f;                  // rad turned since the straight command started (CCW +)
+float holdInteg = 0.0f;
+float holdDv = 0.0f;                   // last correction (m/s), for the 'p' printout
 const int REKICK_BOOST_PWM = 25;       // stall boost: + this to the kick start and cap per re-kick
 const float MIN_HOLD_SPEED = 0.05f;    // S targets 0.02..0.05 are raised to this (m/s)
 
@@ -635,9 +654,11 @@ void calibrateGyro() {
   float sd = sqrt(sz2 / n - (double)m * m);
   if (sd > 0.5f) {
     Serial.printf("# gyro calibration REJECTED: rover moved (sd %.2f deg/s) - press c to retry\n", sd);
+    gyroCalOk = false;
     return;
   }
   gyroBiasZ = m;
+  gyroCalOk = true;
   gyroBiasX = sx / n;
   gyroBiasY = sy / n;
   gyroDeltaDeg = 0.0f;
@@ -683,6 +704,7 @@ void updateImu() {
   imu.getAGMT();
   gyroZ = imu.gyrZ() - gyroBiasZ;
   gyroDeltaDeg += gyroZ * dt;
+  if (holdOn) holdYaw += gyroZ * dt * (PI / 180.0f);
   const float D2R = PI / 180.0f, MG2MS2 = 9.80665f / 1000.0f;
   sumG[0] += (imu.gyrX() - gyroBiasX) * D2R;
   sumG[1] += (imu.gyrY() - gyroBiasY) * D2R;
@@ -911,10 +933,24 @@ void updateMotorControl(float dt) {
   if (openLoop) {
     applyOpenLoop();
   } else {
-    basePwmLeft = feedForward(tgtL) + trimLeft;
-    basePwmRight = feedForward(tgtR) + trimRight;
-    pwmL = sideControl(0, tgtL, measuredLeft, basePwmLeft, MIN_RUN_PWM_LEFT, dt);
-    pwmR = sideControl(1, tgtR, measuredRight, basePwmRight, MIN_RUN_PWM_RIGHT, dt);
+    float l = tgtL, r = tgtR;
+    const int dir = (l > 0.0f && r > 0.0f) ? 1 : (l < 0.0f && r < 0.0f) ? -1 : 0;
+    if (headingHold && imuOk && gyroCalOk && dir != 0 && fabsf(l - r) <= HOLD_STRAIGHT_TOL &&
+        fabsf(l) >= HOLD_MIN_SPEED) {
+      if (!holdOn || holdDir != dir) { holdOn = true; holdDir = dir; holdYaw = 0.0f; holdInteg = 0.0f; }
+      const float e = -holdYaw;                              // + = turn left to get back
+      const float rate = gyroZ * (PI / 180.0f);
+      holdInteg = constrain(holdInteg + HOLD_KI * e * dt, -HOLD_I_MAX, HOLD_I_MAX);
+      const float lim = min(HOLD_MAX, 0.5f * fabsf(l));
+      holdDv = constrain(HOLD_KP * e - HOLD_KD * rate + holdInteg, -lim, lim);
+      l -= holdDv; r += holdDv;                              // same formula forward and reverse
+    } else {
+      holdOn = false; holdDv = 0.0f;
+    }
+    basePwmLeft = feedForward(l) + trimLeft;
+    basePwmRight = feedForward(r) + trimRight;
+    pwmL = sideControl(0, l, measuredLeft, basePwmLeft, MIN_RUN_PWM_LEFT, dt);
+    pwmR = sideControl(1, r, measuredRight, basePwmRight, MIN_RUN_PWM_RIGHT, dt);
   }
   applyMotorOutputs();  // soft ramp toward pwmL/pwmR, then drive
 }
@@ -1016,6 +1052,10 @@ void handleCommand(char c) {
       resetOdometry();
       Serial.println("# odometry reset: x = y = heading = 0");
       break;
+    case 'y':
+      headingHold = !headingHold;
+      Serial.printf("# heading hold %s\n", headingHold ? "ON" : "OFF");
+      break;
     case 'c':
       if (outL == 0 && outR == 0 && fabsf(tgtL) < 0.001f && fabsf(tgtR) < 0.001f) calibrateGyro();
       else Serial.println("# c ignored: stop the motors first");
@@ -1085,6 +1125,8 @@ void printData() {
     Serial.printf("# Kp %.0f, Ki %.0f, feed-forward %.0f + %.0f*v, min run %d, kick %d..%d, stall boost +25/re-kick, kick R %d..%d, min run R %d, left duty +%d\n",
                   Kp, Ki, FF_OFFSET, FF_GAIN, MIN_RUN_PWM_LEFT, KICK_START_PWM, KICK_MAX_PWM,
                   KICK_START_SIDE[1], KICK_MAX_SIDE[1], MIN_RUN_PWM_RIGHT, LEFT_DUTY_COMP);
+    Serial.printf("# heading hold %s: Kp %.2f Kd %.2f Ki %.2f m/s, max %.2f m/s, straight >= %.2f m/s\n",
+                  headingHold ? "ON" : "OFF", HOLD_KP, HOLD_KD, HOLD_KI, HOLD_MAX, HOLD_MIN_SPEED);
     Serial.println("# Encoders: timer-polled 300 us filter, both edges, 40 counts/rev");
     Serial.println("time_ms,mode,target_L,target_R,meas_L,meas_R,LF,LR,RF,RR,pwm_L,pwm_R,Kp,base_L,base_R,period_LF_us,period_LR_us,period_RF_us,period_RR_us,noise_flips,cnt_LF,cnt_LR,cnt_RF,cnt_RR,cmd_L,cmd_R,x_m,y_m,heading_deg,gz_dps,enc_heading_deg");
     headerPrinted = true;
@@ -1226,9 +1268,9 @@ void loop() {
       continue;
     }
     if (c == '\n' || c == '\r') continue;
-    // Pi mode: only x (stop), D (debug CSV) and h are bench keys; anything else outside a line is
-    // a fragment or noise and must never drive the motors.
-    if (piMode && c != 'x' && c != 'D' && c != 'h') continue;
+    // Pi mode: only x (stop), D (debug CSV), h and y (heading hold on/off) are bench keys; anything
+    // else outside a line is a fragment or noise and must never drive the motors.
+    if (piMode && c != 'x' && c != 'D' && c != 'h' && c != 'y') continue;
     handleCommand(c);
   }
   if (rxSkipToNewline && millis() - rxSkipStartMs > 200) rxSkipToNewline = false;   // bench tools send no newlines

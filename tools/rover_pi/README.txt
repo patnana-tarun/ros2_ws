@@ -69,6 +69,8 @@ MAPPING (SLAM on the Pi, no mesh needed):
  ./arc_test.py [track]  FLOOR, ~1.5 m clear, power ON: 6 arcs at Nav2 rates (v 0.15-0.20, w 0.3-0.6), each
                    forward then back along the same curve; per-wheel speeds + gyro vs command + eff. track
  ./spin_wheels.py [track]   FLOOR, power ON: same 6 spins, raw serial, PER-WHEEL speeds + gyro + eff. track
+ ./straight_test.py [v] [--on-only]  FLOOR, ~1.5 m clear, power ON: forward 4 s + back 4 s with the ESP32
+                   heading hold OFF, then ON; heading change, sideways drift, side speeds + PWM per leg
  ./spin_test.sh [track] [--arc]
                    FLOOR, >= 1.5 m clear, no cables off the rover, power ON, hands off 15 s
                    6 spins (L/R at 1.0, 1.5, 2.0 rad/s). Result line "EFFECTIVE TRACK at 2.0 rad/s".

@@ -24,7 +24,9 @@ x2_lidar:
   ros__parameters:
     baud: 115200
     frame_id: laser_frame
-    beams: 360                 # 1 deg bins; the X2 gives ~430 points per turn at 7 Hz
+    beams: 240                 # 1.5 deg bins. Measured 2026-12-19: ~260 points per turn, 1.36 deg apart, 11 turns/s,
+                               # 19 % no-return. 360 bins left 43 % of beams empty (finer than the sensor: streaky
+                               # maps, the explored-map planner found no way out, run 12); 240 -> 22 % empty
     range_min: 0.12
     range_max: 8.0
     inverted: true             # X2 turns clockwise; ROS angles are counter-clockwise

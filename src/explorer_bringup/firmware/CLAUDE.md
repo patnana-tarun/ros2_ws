@@ -108,6 +108,10 @@ Symptom it caused: single-side drive (`1`/`2`) did nothing; `w`/`s` worked; spin
   r reset counts, h header, O zero odometry, c gyro re-cal (stopped), D debug CSV, T TEST stop poll timer, space keep-alive.
 - Pi protocol lines: `S,<l>,<r>[*HH]`, `G[*HH]` → see the firmware header comment.
 
+## Where we are (2026-12-19)
+- FLASHED 12:37: heading hold on straight commands (gyro; HOLD_KP 0.6, KD 0.04, KI 0.3, max 0.08 m/s; key `y`).
+  Floor: 0.25 m/s forward drift 7.4 cm -> 0.6 cm over 0.9 m (tools/rover_pi/straight_test.py; docs/log/2026-12-19.md).
+
 ## Where we are (2026-12-18) — first autonomous runs (details: docs/log/2026-12-18.md)
 - FLASHED: stall boost (each re-kick +25 PWM on kick start + cap: 125/150/175/191). Bridge shapes slow commands
   (min_side_speed 0.10, stop_speed 0.01) and publishes /esp32/drive (targets + PWM).
