@@ -119,8 +119,8 @@ class Link:
                 name, d[0] / 1000, d[1] / 1000, d[2] / 1000, d[3] / 1000, min(pl), max(pl), min(pr), max(pr)))
 
     def print_messages(self):
-        keys = ("gyro", "FAULT", "WATCHDOG", "ERR", "REJECTED")
-        for k, v in Counter(m[1].split(", total")[0] for m in self.msgs if any(x in m[1] for x in keys)).items():
+        keys = ("gyro", "FAULT", "WATCHDOG", "ERR", "REJECTED", "stuck boost", "re-kick")
+        for k, v in Counter(m[1].split(" (peak")[0].split(", total")[0] for m in self.msgs if any(x in m[1] for x in keys)).items():
             print("ESP32 x%d: %s" % (v, k))
 
     def save(self, name):

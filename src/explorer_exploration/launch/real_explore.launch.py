@@ -12,8 +12,8 @@ SLAM Toolbox, EKF (wheels + gyro, 30 Hz), TAD frontiers with DFS selection + sha
 NavFn on the explored map, simple_smoother, rotation shim + MPPI forward (FollowPath) and MPPI
 reverse in tunnels (FollowPathReverse) picked by drive_mode_switcher, BackUp-first recovery,
 1 m retrace when stuck in a tunnel. Same parameter file and behaviour tree as the sim.
-Rover-only changes (hardware, not algorithm): controller 10 Hz (the Pi missed 15 Hz in every run;
-model_dt 0.1 x 30 steps keeps the 3 s horizon). The skid-steer limits (no slow pivots, minimum
+Rover-only changes: controller 10 Hz (the Pi missed 15 Hz in every run; model_dt 0.1 x 30 steps
+keeps the 3 s horizon) and planner robot_radius 0.17 m instead of 0.22 (narrower real gaps). The skid-steer limits (no slow pivots, minimum
 side speed, dead-encoder odometry) are handled below Nav2 in esp32_bridge.
 
 Differences from bringup.launch.py sim:=false, all for the Pi 4's CPU (2026-12-17 bench: the plain
@@ -54,7 +54,12 @@ def generate_launch_description():
             [PKG, 'behavior_trees', LaunchConfiguration('bt_xml')]),
             # Pi 4 at ~100 % CPU missed the 15 Hz control loop in every run (2026-12-18):
             # 10 Hz, both MPPI controllers keep the same ~3 s horizon (0.1 s x 30).
-            'controller_frequency': '10.0', 'model_dt': '0.1', 'time_steps': '30'},
+            'controller_frequency': '10.0', 'model_dt': '0.1', 'time_steps': '30',
+            # Planner robot radius 0.22 -> 0.17 m (user's decision 2026-12-19): rooms on the rover
+            # have gaps of 0.35-0.45 m that the sim cave (>= 1.2 m passages) never had; with 0.22 the
+            # planner refused every frontier behind them (runs 10, 12-14, 16). The local costmap keeps
+            # the real 0.32 x 0.22 m footprint for the controller.
+            'robot_radius': '0.17'},
         convert_types=True)
 
     def comp(pkg, plugin, name, remap=()):

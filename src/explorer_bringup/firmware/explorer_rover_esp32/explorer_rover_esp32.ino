@@ -235,6 +235,24 @@ int holdDir = 0;
 float holdYaw = 0.0f;                  // rad turned since the straight command started (CCW +)
 float holdInteg = 0.0f;
 float holdDv = 0.0f;                   // last correction (m/s), for the 'p' printout
+// STUCK BOOST (2026-12-19, user's request): while a side runs well under its target (encoders) or a
+// spin does not turn the body (gyro), extra PWM ramps up on top of the speed loop; once it moves
+// again the extra ramps back down, so the side returns to the wanted speed. The kick / re-kick
+// handle starts and dead stops; the no-motion guard (0.5 s without counts) still stops everything.
+const float BOOST_SIDE_STUCK = 0.5f;   // side measured < this x target = stuck
+const float BOOST_SIDE_MOVING = 0.8f;  // side measured >= this x target = moving again
+const float BOOST_TURN_STUCK = 0.4f;   // spin: gyro rate < this x commanded rate = stuck
+const float BOOST_TURN_MOVING = 0.6f;  // spin: gyro rate >= this x commanded rate = turning again
+const float BOOST_TRACK = 0.50f;       // m, effective track for the commanded spin rate (robot.yaml)
+const float BOOST_MIN_TARGET = 0.05f;  // m/s, slower sides are not boosted
+const uint32_t BOOST_DELAY_MS = 150;   // stuck this long before the boost starts
+const float BOOST_UP = 200.0f;         // PWM per second while stuck
+const float BOOST_DOWN = 600.0f;       // PWM per second once moving again
+bool stuckBoost = true;                // key 'j' toggles it
+float boostPwm[2] = {0.0f, 0.0f};
+float boostPeak[2] = {0.0f, 0.0f};
+uint32_t stuckSinceMs[2] = {0, 0};
+uint32_t boostCount = 0;
 const int REKICK_BOOST_PWM = 25;       // stall boost: + this to the kick start and cap per re-kick
 const float MIN_HOLD_SPEED = 0.05f;    // S targets 0.02..0.05 are raised to this (m/s)
 
@@ -928,6 +946,47 @@ int sideControl(int sd, float target, float measured, int basePwm, int minRunPwm
   return dir * (int)lroundf(p);
 }
 
+// Adds boostPwm[] to pwmL / pwmR (same sign), see STUCK BOOST.
+void applyStuckBoost(float l, float r, float dt) {
+  const uint32_t now = millis();
+  const float tg[2] = {l, r};
+  const float meas[2] = {measuredLeft, measuredRight};
+  const bool spin = l * r < 0.0f && fabsf(l) >= BOOST_MIN_TARGET && fabsf(r) >= BOOST_MIN_TARGET;
+  const bool gyroUse = spin && imuOk && gyroCalOk;
+  const float wCmd = fabsf(r - l) / BOOST_TRACK;
+  const float wAct = fabsf(gyroZ) * (PI / 180.0f);
+  for (int sd = 0; sd < 2; sd++) {
+    int &pwm = (sd == 0) ? pwmL : pwmR;
+    if (!stuckBoost || fabsf(tg[sd]) < BOOST_MIN_TARGET || kicking[sd] || pwm == 0) {
+      boostPwm[sd] = 0.0f; stuckSinceMs[sd] = 0;
+      continue;
+    }
+    const float ratio = fabsf(meas[sd]) / fabsf(tg[sd]);
+    const bool stuck = ratio < BOOST_SIDE_STUCK || (gyroUse && wAct < BOOST_TURN_STUCK * wCmd);
+    const bool moving = ratio >= BOOST_SIDE_MOVING && (!gyroUse || wAct >= BOOST_TURN_MOVING * wCmd);
+    if (stuck) {
+      if (stuckSinceMs[sd] == 0) stuckSinceMs[sd] = now;
+      if (now - stuckSinceMs[sd] >= BOOST_DELAY_MS) {
+        if (boostPwm[sd] == 0.0f) { boostCount++; boostPeak[sd] = 0.0f; }
+        boostPwm[sd] = min(boostPwm[sd] + BOOST_UP * dt, (float)MAX_DUTY);
+        boostPeak[sd] = max(boostPeak[sd], boostPwm[sd]);
+      }
+    } else {
+      stuckSinceMs[sd] = 0;
+      if (moving && boostPwm[sd] > 0.0f) {
+        boostPwm[sd] = max(boostPwm[sd] - BOOST_DOWN * dt, 0.0f);
+        if (boostPwm[sd] == 0.0f)
+          Serial.printf("# stuck boost %s released (peak +%.0f PWM, total %lu)\n",
+                        sd == 0 ? "LEFT" : "RIGHT", boostPeak[sd], (unsigned long)boostCount);
+      }
+    }
+    if (boostPwm[sd] > 0.0f) {
+      const int mag = min(abs(pwm) + (int)lroundf(boostPwm[sd]), MAX_DUTY);
+      pwm = (pwm > 0) ? mag : -mag;
+    }
+  }
+}
+
 void updateMotorControl(float dt) {
   if (dt > 0.1f) dt = 0.1f;   // a stalled loop must not dump a huge step into the integral
   if (openLoop) {
@@ -951,6 +1010,7 @@ void updateMotorControl(float dt) {
     basePwmRight = feedForward(r) + trimRight;
     pwmL = sideControl(0, l, measuredLeft, basePwmLeft, MIN_RUN_PWM_LEFT, dt);
     pwmR = sideControl(1, r, measuredRight, basePwmRight, MIN_RUN_PWM_RIGHT, dt);
+    applyStuckBoost(l, r, dt);
   }
   applyMotorOutputs();  // soft ramp toward pwmL/pwmR, then drive
 }
@@ -1052,6 +1112,10 @@ void handleCommand(char c) {
       resetOdometry();
       Serial.println("# odometry reset: x = y = heading = 0");
       break;
+    case 'j':
+      stuckBoost = !stuckBoost;
+      Serial.printf("# stuck boost %s\n", stuckBoost ? "ON" : "OFF");
+      break;
     case 'y':
       headingHold = !headingHold;
       Serial.printf("# heading hold %s\n", headingHold ? "ON" : "OFF");
@@ -1127,6 +1191,9 @@ void printData() {
                   KICK_START_SIDE[1], KICK_MAX_SIDE[1], MIN_RUN_PWM_RIGHT, LEFT_DUTY_COMP);
     Serial.printf("# heading hold %s: Kp %.2f Kd %.2f Ki %.2f m/s, max %.2f m/s, straight >= %.2f m/s\n",
                   headingHold ? "ON" : "OFF", HOLD_KP, HOLD_KD, HOLD_KI, HOLD_MAX, HOLD_MIN_SPEED);
+    Serial.printf("# stuck boost %s: side < %.0f %% / spin < %.0f %% of command for %lu ms -> +%.0f PWM/s, back -%.0f PWM/s at %.0f %%\n",
+                  stuckBoost ? "ON" : "OFF", 100 * BOOST_SIDE_STUCK, 100 * BOOST_TURN_STUCK,
+                  (unsigned long)BOOST_DELAY_MS, BOOST_UP, BOOST_DOWN, 100 * BOOST_SIDE_MOVING);
     Serial.println("# Encoders: timer-polled 300 us filter, both edges, 40 counts/rev");
     Serial.println("time_ms,mode,target_L,target_R,meas_L,meas_R,LF,LR,RF,RR,pwm_L,pwm_R,Kp,base_L,base_R,period_LF_us,period_LR_us,period_RF_us,period_RR_us,noise_flips,cnt_LF,cnt_LR,cnt_RF,cnt_RR,cmd_L,cmd_R,x_m,y_m,heading_deg,gz_dps,enc_heading_deg");
     headerPrinted = true;
@@ -1270,7 +1337,7 @@ void loop() {
     if (c == '\n' || c == '\r') continue;
     // Pi mode: only x (stop), D (debug CSV), h and y (heading hold on/off) are bench keys; anything
     // else outside a line is a fragment or noise and must never drive the motors.
-    if (piMode && c != 'x' && c != 'D' && c != 'h' && c != 'y') continue;
+    if (piMode && c != 'x' && c != 'D' && c != 'h' && c != 'y' && c != 'j') continue;
     handleCommand(c);
   }
   if (rxSkipToNewline && millis() - rxSkipStartMs > 200) rxSkipToNewline = false;   // bench tools send no newlines
