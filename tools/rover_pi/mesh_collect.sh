@@ -11,7 +11,7 @@
 #   ./mesh_collect.sh stop        (or Ctrl+C in the live view)
 #       stops both, copies the Pi's distance CSV and writes the MERGED CSV + .xlsx:
 #       every metrics row of this recording + odom_dist_m, path_m, slam_dist_m, speed_mps, odom_x/y, slam_x/y,
-#       map_gap_s (time between the last two map arrivals).
+#       map_gap_s (the gap the row is in: counts up while no map arrives, the full gap when the next one does).
 #       Then the receiver and the live view's ssh are STOPPED, so nothing keeps running or recording on the
 #       laptop (SLAM on the Pi keeps running: stop it with Esc in mesh_drive.sh or mapping_stop.sh).
 # Output: ~/ros2_ws/data/mesh_results_pi_to_laptop/merged_<stamp>.csv + .xlsx (+ distance_<stamp>.csv).
@@ -67,7 +67,7 @@ stop)
   ssh $PI 'pkill -TERM -f "python3 distance_logger.py"; sleep 1; tail -1 ~/rover_tests/logs/distance_logger.log'
   scp -q $PI:rover_tests/logs/distance_$STAMP.csv $OUT/ || echo "WARNING: could not copy the distance CSV from the Pi"
   rm -f $STATE
-  python3 $HERE/merge_distance.py $OUT/mesh_runs_hops.csv $OUT/distance_$STAMP.csv $T0 $T1 $OUT/merged_$STAMP.csv $OUT/raw_mesh_events_hops.csv
+  python3 $HERE/merge_distance.py $OUT/mesh_runs_hops.csv $OUT/distance_$STAMP.csv $T0 $T1 $OUT/merged_$STAMP.csv $OUT/tf_blackbox_hops.log
   $HERE/csv_to_xlsx.sh $OUT/merged_$STAMP.csv ;;
 *) sed -n 2,14p "$0" ;;
 esac

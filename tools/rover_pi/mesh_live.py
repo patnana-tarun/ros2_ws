@@ -41,7 +41,8 @@ def num(v, fmt):
 # k = maps missed in a row in the current gap. The CSVs keep all six too (q_* columns, comm_scores.csv).
 # PDR, latency and kB/s are the receiver's ROLLING-WINDOW values: last 6 s (rolling_span_sec), new value every
 # 1 s; 'win' = window length (shorter only in the first 6 s of a recording). 'map' = a /map arrived in the
-# last 1 s (map_active), 'gap' = seconds between the last two map arrivals. hop/TQ = latest batctl poll (every 2 s).
+# last 1 s (map_active), 'gap' = the gap the second is in (as merge_distance.py): in a second with a new map the
+# completed gap (that arrival minus the one before), else the time since the last map, counting up. hop/TQ = latest batctl poll (every 2 s).
 QN = list(cs.WEIGHTS)                       # final, subjective, ahp, merec, critic, entropy
 QH = ' '.join('%5s' % {'final': 'Qfin', 'subjective': 'Qsub'}.get(n, 'Q' + n[:3]) for n in QN)
 HDR = ('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %s %2s | %7s %7s %7s %6s'
@@ -81,10 +82,14 @@ try:
             print(HDR, flush=True)
         n += 1
         d = dist['row'] or {}
-        gap = '%.2f' % (maps[1] - maps[0]) if len(maps) == 2 else '-'
+        now = time.time()
+        if maps and now - maps[-1] < 1.0 and len(maps) == 2:
+            g = maps[1] - maps[0]                    # a map arrived in this second: the completed gap
+        else:
+            g = now - maps[-1] if maps else math.nan  # open gap, counts up while no map arrives
+        gap = '-' if math.isnan(g) else '%.2f' % g
         ml = cs.f(r.get('map_latency_avg_ms'))
         last_ml = ml if not math.isnan(ml) else last_ml
-        g = max(maps[1] - maps[0] if len(maps) == 2 else 0.0, time.time() - maps[-1]) if maps else math.nan
         st = cs.row_terms(r.get('tf_latency_avg_ms'), r.get('tf_pdr_percent'), last_ml, g)
         qq = ' '.join('%5.2f' % cs.q(st, nm) for nm in QN)
         print('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %s %2s | %7s %7s %7s %6s' % (
