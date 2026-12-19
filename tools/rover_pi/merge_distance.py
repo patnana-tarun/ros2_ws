@@ -6,7 +6,8 @@ row closest in time (within 1.0 s; blank if none). Both clocks are chrony-synced
 With RAW_EVENTS (raw_mesh_event_logger CSV) also map_gap_s = time between the last two map arrivals at or
 before that row (receive times; duplicates ignored). It only changes when a new map arrives, so a link
 outage shows up as one large gap when the link comes back."""
-import bisect, csv, statistics, sys
+import bisect, csv, json, math, os, statistics, sys
+import comm_score as cs
 
 metrics, dist, t0, t1, out = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
 raw = sys.argv[6] if len(sys.argv) > 6 else ''
@@ -46,6 +47,22 @@ for x in rows:
     x['map_gap_s'] = '%.2f' % (maps[i - 1] - maps[i - 2]) if i >= 2 else ''
     gaps += x['map_gap_s'] != ''
 extra = ['map_gap_s'] if raw else []
+# COMM QUALITY per row (comm_score.py): S terms + Q for every weight set. The map gap of a row is the
+# gap it is in (the last completed one, or the open one since the last map if longer); a row with
+# no map latency in its window keeps the last known one.
+last_ml = math.nan
+for x in rows:
+    t = float(x['timestamp'])
+    ml = cs.f(x.get('map_latency_avg_ms'))
+    last_ml = ml if not math.isnan(ml) else last_ml
+    i = bisect.bisect_right(maps, t)
+    gap = max(cs.f(x.get('map_gap_s')) if x.get('map_gap_s') else 0.0, t - maps[i - 1]) if i >= 1 else math.nan
+    s = cs.row_terms(x.get('tf_latency_avg_ms'), x.get('tf_pdr_percent'), last_ml, gap)
+    for c, v in zip(cs.CRITERIA, s):
+        x['s_' + c] = '%.3f' % v
+    for n in cs.WEIGHTS:
+        x['q_' + n] = '%.3f' % cs.q(s, n)
+extra += ['s_' + c for c in cs.CRITERIA] + ['q_' + n for n in cs.WEIGHTS]
 with open(out, 'w', newline='') as f:
     w = csv.DictWriter(f, fieldnames=mcols + DCOLS + extra, extrasaction='ignore')
     w.writeheader()
@@ -62,3 +79,25 @@ for c in ('pdr_percent', 'latency_avg_ms', 'throughput_kbytes_per_sec', 'tq', 'm
     v = num(c)
     if v:
         print('  %-26s min %8.2f  mean %8.2f  max %8.2f' % (c, min(v), statistics.mean(v), max(v)))
+
+# COMM QUALITY of the whole recording -> printed, OUT_score.txt, and one row in comm_scores.csv next to OUT
+if rows:
+    if not maps:   # no raw log: map arrivals to 1 s from map_active
+        maps = [float(x['timestamp']) for x in rows if x.get('map_active') == '1']
+    sc = cs.run_scores(rows, maps, t0, min(t1, float(rows[-1]['timestamp'])))
+    txt = cs.report(sc)
+    print(txt)
+    with open(os.path.splitext(out)[0] + '_score.txt', 'w') as fh:
+        fh.write(txt + '\n' + json.dumps(sc, indent=1) + '\n')
+    summ = os.path.join(os.path.dirname(os.path.abspath(out)), 'comm_scores.csv')
+    new = not os.path.exists(summ)
+    with open(summ, 'a', newline='') as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(['recording', 'start', 'duration_s', 'rows', 'tf_lat_med_ms', 'tf_pdr_mean', 'map_lat_med_ms',
+                        'maps', 'k_max'] + ['s_' + c for c in cs.CRITERIA] + ['q_' + n for n in cs.WEIGHTS])
+        w.writerow([os.path.basename(out), rows[0].get('datetime', ''), '%.0f' % (t1 - t0), len(rows)]
+                   + ['%.1f' % sc[k] for k in ('tf_lat_med_ms', 'tf_pdr_mean', 'map_lat_med_ms')]
+                   + [sc['maps'], sc['k_max']] + ['%.3f' % sc['S'][c] for c in cs.CRITERIA]
+                   + ['%.3f' % sc['Q'][n] for n in cs.WEIGHTS])
+    print('score -> %s_score.txt, %s' % (os.path.splitext(out)[0], summ))

@@ -4,7 +4,9 @@ the receiver's per-second report (6 s rolling window, same values as its CSV row
 newest row of the Pi's distance logger (ssh 'tail -F' of its CSV: ~100 bytes/s over the mesh).
 Usage: mesh_live.py BLACKBOX_LOG [PI_DISTANCE_CSV] [STATE_FILE]
 Ends with Ctrl+C, or by itself when STATE_FILE disappears (mesh_collect.sh stop in another terminal)."""
-import json, os, re, subprocess, sys, threading, time
+import json, math, os, re, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import comm_score as cs
 
 BB = sys.argv[1]
 PI_CSV = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -34,11 +36,13 @@ def num(v, fmt):
     return fmt % v if isinstance(v, (int, float)) else '-'
 
 
+# Q = communication quality of this second (comm_score.py, FINAL weights 0.25 TF lat / 0.15 TF PDR /
+# 0.20 map lat / 0.40 map gap; 1 = best), k = maps missed in a row in the current gap.
 # PDR, latency and kB/s are the receiver's ROLLING-WINDOW values: last 6 s (rolling_span_sec), new value every
 # 1 s; 'win' = window length (shorter only in the first 6 s of a recording). 'map' = a /map arrived in the
 # last 1 s (map_active), 'gap' = seconds between the last two map arrivals. hop/TQ = latest batctl poll (every 2 s).
-HDR = ('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %7s %7s %7s %6s'
-       % ('time', 'win', 'PDR%', 'lat_avg', 'lat_max', 'kB/s', 'map', 'gap_s', 'hop', 'TQ',
+HDR = ('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %5s %2s | %7s %7s %7s %6s'
+       % ('time', 'win', 'PDR%', 'lat_avg', 'lat_max', 'kB/s', 'map', 'gap_s', 'hop', 'TQ', 'Q', 'k',
           'odom_d', 'slam_d', 'path', 'v'))
 if PI_CSV:
     threading.Thread(target=follow_distance, daemon=True).start()
@@ -48,6 +52,7 @@ f = open(BB)
 f.seek(0, os.SEEK_END)                      # only reports from now on
 n = 0
 maps = []                                   # receive times of map arrivals (receiver's MESH_RX map lines)
+last_ml = math.nan                          # last known map latency (a window without a map keeps it)
 print('LIVE: 1 line per second, rolling 6 s window (Ctrl+C = stop + save).  distances in m, latency in ms', flush=True)
 try:
     while True:
@@ -74,7 +79,11 @@ try:
         n += 1
         d = dist['row'] or {}
         gap = '%.2f' % (maps[1] - maps[0]) if len(maps) == 2 else '-'
-        print('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %7s %7s %7s %6s' % (
+        ml = cs.f(r.get('map_latency_avg_ms'))
+        last_ml = ml if not math.isnan(ml) else last_ml
+        g = max(maps[1] - maps[0] if len(maps) == 2 else 0.0, time.time() - maps[-1]) if maps else math.nan
+        qq = cs.q(cs.row_terms(r.get('tf_latency_avg_ms'), r.get('tf_pdr_percent'), last_ml, g))
+        print('%-8s %4s %6s %8s %8s %7s %3s %6s %3s %3s | %5.2f %2s | %7s %7s %7s %6s' % (
             time.strftime('%H:%M:%S'), num(r.get('span_sec'), '%.0fs'),
             num(r.get('pdr_percent'), '%.1f'), num(r.get('latency_avg_ms'), '%.1f'),
             num(r.get('latency_max_ms'), '%.1f'),
@@ -82,6 +91,7 @@ try:
             'YES' if r.get('map_active') else 'no', gap,
             r.get('hop_count') if r.get('hop_count') is not None else '-',
             r.get('tq') if r.get('tq') is not None else '-',
+            qq, cs.k_of(g) if not math.isnan(g) else '-',
             d.get('odom_dist_m', '-'), d.get('slam_dist_m') or '-', d.get('path_m', '-'),
             d.get('speed_mps', '-')), flush=True)
 except KeyboardInterrupt:
