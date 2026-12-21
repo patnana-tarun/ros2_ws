@@ -13,6 +13,10 @@ HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $HERE/logs ~/maps
 MODE=local
 [ "$1" = "--peer" ] && export ROVER_PEER=${2:-10.69.97.26}    # publish to the laptop over Wi-Fi
 [ "$1" = "--mesh" ] && MODE=mesh
+[ "$1" = "--server" ] && MODE=server      # the same on the hotspot (rover_supervisor.py / laptop rover_teleop.py)
+if [ $MODE != local ]; then              # discovery server first: env.sh reads its address
+  source $HERE/server_up.sh $MODE; [ $SERVER_OK = 1 ] || exit 1
+fi
 echo $MODE > $HERE/logs/net_mode          # env.sh (and drive_keys / mapping_stop) follow this mode
 source $HERE/env.sh
 LOG=$HERE/logs/mapping_last.log; PG=$HERE/logs/mapping.pgid
@@ -20,16 +24,9 @@ NODES="lib/robot_state_publisher/robot_state_publisher|lib/robot_localization/ek
 pgrep -f "$NODES" >/dev/null && { echo "already running (stop: ./mapping_stop.sh):"; pgrep -af "$NODES" | cut -c1-100; exit 1; }
 for p in "$ESP_PORT" "$LIDAR_PORT"; do [ -e "$p" ] || { echo "NOT FOUND: $p"; exit 1; }; done
 if [ $MODE = mesh ]; then
-  ip -4 addr show bat0 2>/dev/null | grep -q 192.168.123.2 || { echo "NO MESH: bat0 has no 192.168.123.2 (run ~/demo_com/start-mesh.sh)"; exit 1; }
   ping -c2 -W2 192.168.123.1 >/dev/null && echo "mesh: laptop 192.168.123.1 reachable" \
     || echo "mesh: WARNING laptop 192.168.123.1 not reachable (rover runs anyway; laptop can join later)"
   echo "clock: $(chronyc tracking 2>/dev/null | grep -E 'System time' | sed 's/ *: */ /')"
-  # Fast DDS discovery server ON THE PI (all rover nodes + the laptop use it)
-  if ss -uln | grep -qE ":11811\b"; then echo "discovery server: already running"; else
-    setsid nohup fastdds discovery -i 0 -l 192.168.123.2 -p 11811 > $HERE/logs/discovery_server.log 2>&1 < /dev/null &
-    sleep 2; ss -uln | grep -qE ":11811\b" && echo "discovery server: started on $ROS_DISCOVERY_SERVER" \
-      || { echo "discovery server FAILED: $HERE/logs/discovery_server.log"; exit 1; }
-  fi
 fi
 ros2 daemon stop >/dev/null 2>&1; ros2 daemon start >/dev/null 2>&1 </dev/null
 echo "under-voltage $(cat /sys/class/hwmon/hwmon1/in0_lcrit_alarm) | temp $(( $(cat /sys/class/hwmon/hwmon0/temp1_input) / 1000 )) C"
@@ -46,7 +43,7 @@ for a in 1 2 3; do
 done
 [ $ok = 1 ] || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
 rm -f $HERE/logs/map_live.pid $HERE/logs/relay.pgid
-if [ $MODE = mesh ]; then                # sender side of the mesh measurements (mesh_nodes copy, unchanged)
+if [ $MODE != local ]; then              # sender side of the mesh measurements (mesh_nodes copy, unchanged)
   setsid nohup ros2 launch mesh_nodes explorer_relay.launch.py > $HERE/logs/relay.log 2>&1 < /dev/null &
   echo $! > $HERE/logs/relay.pgid
 elif [ -z "$ROVER_PEER" ]; then          # map picture for watch_map.sh (~35 % CPU); not needed with laptop RViz
@@ -56,5 +53,5 @@ fi
 sleep 6
 grep -E "gyro bias|REJECTED|NOT calibrated" $LOG | sed 's/.*ESP32: //; s/.*\]: //'
 grep -q "slam_toolbox.*\(Configuring\|Activating\)\|Registering sensor" $LOG && echo "SLAM Toolbox: up" || echo "SLAM Toolbox: check $LOG"
-[ $MODE = mesh ] && { grep -q "TF 1 of every" $HERE/logs/relay.log && echo "explorer_relay: up" || echo "explorer_relay: check $HERE/logs/relay.log"; }
+[ $MODE != local ] && { grep -q "TF 1 of every" $HERE/logs/relay.log && echo "explorer_relay: up" || echo "explorer_relay: check $HERE/logs/relay.log"; }
 echo "MAPPING RUNNING ($MODE). Drive: ssh -t fyp@<pi> ~/rover_tests/drive_keys.sh | save+stop: ~/rover_tests/mapping_stop.sh NAME"

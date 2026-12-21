@@ -27,8 +27,14 @@ if [ "$1" != "--nosave" ]; then
   ls -la ~/maps/$NAME.* 2>/dev/null || echo "NO MAP FILES WRITTEN"
 fi
 echo "stopping ..."
+pkill -TERM -f "python3 distance_logger.py" 2>/dev/null       # if a mesh data collection is running
+[ -f $HERE/logs/relay.pgid ] && kill -TERM -- -$(cat $HERE/logs/relay.pgid) 2>/dev/null
 [ -f $HERE/logs/explore.pgid ] && kill -TERM -- -$(cat $HERE/logs/explore.pgid) 2>/dev/null
 for i in $(seq 1 30); do pgrep -f "$NODES" >/dev/null || break; sleep 0.5; done
 pgrep -f "$NODES" >/dev/null && { echo "(still alive -> SIGKILL)"; pkill -KILL -f "$NODES"; }
 pgrep -f "$NODES" >/dev/null && echo "WARNING: something still running" || echo "stopped, nothing left running"
-rm -f $HERE/logs/net_mode $HERE/logs/peer
+# The discovery server stays up while rover_supervisor.py runs (it owns it: the laptop's link to the Pi).
+if ! pgrep -f "rover_supervisor.py" >/dev/null; then
+  pkill -TERM -f "fast-discovery-server -i 0 -l" 2>/dev/null && echo "discovery server stopped"
+fi
+rm -f $HERE/logs/net_mode $HERE/logs/peer $HERE/logs/relay.pgid

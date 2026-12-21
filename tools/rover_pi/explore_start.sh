@@ -3,6 +3,10 @@
 # process) + frontier/TAD exploration. Keeps running after SSH closes. The rover WILL DRIVE by itself.
 #   ./explore_start.sh                 Pi-only ROS graph
 #   ./explore_start.sh --peer [ip]     also visible on the laptop over plain Wi-Fi (laptop_wifi_env.sh; rviz2)
+#   ./explore_start.sh --mesh          over the BATMAN-adv MESH: discovery server ON THE PI (server_up.sh) +
+#                                      explorer_relay (/mesh/map, /mesh/tf), as mapping_start.sh --mesh
+#   ./explore_start.sh --server        the same on the hotspot (the Pi's Wi-Fi address). Both are what
+#                                      rover_supervisor.py uses: laptop control with rover_teleop.py
 #   MINUTES=5 ./explore_start.sh ...   stop by itself after 5 min (map saved as explore_<time>); 0 = never
 #   BAG=1 ./explore_start.sh ...       also record /cmd_vel*, /esp32/drive (targets + PWM), /joint_states, /odom,
 #                                      /wheel/odom, /imu, /rosout to logs/bag_<time> (drive diagnostics)
@@ -11,8 +15,14 @@
 # STOP:  ~/rover_tests/explore_stop.sh [NAME]  (saves the map) | PAUSE: run drive_keys.sh (manual override)
 # Killing everything is safe: esp32_bridge stops after 0.5 s without /cmd_vel, the ESP32 after 0.5 s without S.
 HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $HERE/logs ~/maps
+MODE=local
 [ "$1" = "--peer" ] && export ROVER_PEER=${2:-10.189.50.26}
-echo local > $HERE/logs/net_mode
+[ "$1" = "--mesh" ] && MODE=mesh
+[ "$1" = "--server" ] && MODE=server
+if [ $MODE != local ]; then              # discovery server first: env.sh reads its address
+  source $HERE/server_up.sh $MODE; [ $SERVER_OK = 1 ] || exit 1
+fi
+echo $MODE > $HERE/logs/net_mode             # env.sh (explore_stop.sh) follows this mode
 echo "$ROVER_PEER" > $HERE/logs/peer          # explore_stop.sh joins the same ROS graph
 source $HERE/env.sh
 LOG=$HERE/logs/explore_last.log; PG=$HERE/logs/explore.pgid
@@ -35,6 +45,11 @@ for a in 1 2 3; do
 done
 [ $ok = 1 ] || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
 grep -E "gyro bias|REJECTED|NOT calibrated" $LOG | sed 's/.*ESP32: //; s/.*\]: //' | tail -2
+rm -f $HERE/logs/relay.pgid
+if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh_nodes copy, unchanged)
+  setsid nohup ros2 launch mesh_nodes explorer_relay.launch.py > $HERE/logs/relay.log 2>&1 < /dev/null &
+  echo $! > $HERE/logs/relay.pgid
+fi
 echo "ESP32 ready; waiting for SLAM + Nav2 to activate ..."
 n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break; done
 [ $n -ge 2 ] && echo "SLAM + Nav2 active after $((s)) s" || echo "WARNING: Nav2/SLAM not active after 90 s ($n of 2 managers): check $LOG"
@@ -49,4 +64,5 @@ if [ "${MINUTES:-0}" != 0 ]; then
   setsid nohup $HERE/explore_timer.sh $MINUTES explore_$(date +%m%d_%H%M%S) > $HERE/logs/explore_timer.log 2>&1 < /dev/null &
   sleep 1; cat $HERE/logs/explore_timer.log
 fi
-echo "EXPLORING. Watch: grep -E 'Sending goal|Reached|gave up|ERROR' $LOG | stop: ~/rover_tests/explore_stop.sh NAME"
+[ $MODE != local ] && { grep -q "TF 1 of every" $HERE/logs/relay.log && echo "explorer_relay: up" || echo "explorer_relay: check $HERE/logs/relay.log"; }
+echo "EXPLORING ($MODE). Watch: grep -E 'Sending goal|Reached|gave up|ERROR' $LOG | stop: ~/rover_tests/explore_stop.sh NAME"

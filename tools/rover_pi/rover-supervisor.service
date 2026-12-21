@@ -1,0 +1,16 @@
+# Rover supervisor: laptop control over ROS topics (rover_supervisor.py). Installed by install_supervisor.sh.
+# KillMode=process: a restart of the supervisor never stops a run it started (scripts run in their own sessions).
+[Unit]
+Description=Rover supervisor (laptop control over ROS topics)
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+User=fyp
+ExecStart=/home/fyp/rover_tests/rover_supervisor.sh
+Restart=always
+RestartSec=3
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

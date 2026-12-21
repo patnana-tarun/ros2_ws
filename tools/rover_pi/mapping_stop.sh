@@ -22,5 +22,8 @@ pkill -TERM -f "python3 distance_logger.py" 2>/dev/null       # if a data collec
 for i in $(seq 1 30); do pgrep -f "$NODES" >/dev/null || break; sleep 0.5; done
 pgrep -f "$NODES" >/dev/null && { echo "(still alive -> SIGKILL)"; pkill -KILL -f "$NODES"; }
 pgrep -f "$NODES|map_live.py" >/dev/null && echo "WARNING: something still running" || echo "stopped, nothing left running"
-pkill -TERM -f "fast-discovery-server -i 0 -l 192.168.123.2" 2>/dev/null && echo "discovery server stopped"
+# The discovery server stays up while rover_supervisor.py runs (it owns it: the laptop's link to the Pi).
+if ! pgrep -f "rover_supervisor.py" >/dev/null; then
+  pkill -TERM -f "fast-discovery-server -i 0 -l" 2>/dev/null && echo "discovery server stopped"
+fi
 rm -f $HERE/logs/net_mode $HERE/logs/relay.pgid     # back to the Pi-only default

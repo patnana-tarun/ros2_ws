@@ -1,7 +1,20 @@
 ROVER TESTS ON THE PI  (~/rover_tests on the Pi, master copy: laptop ~/ros2_ws/tools/rover_pi)
 =====================================================================================
-Run on the Pi:   ssh fyp@10.91.121.79   then   cd ~/rover_tests
+Run on the Pi:   ssh fyp@10.189.50.79 (hotspot) or fyp@192.168.123.2 (mesh)   then   cd ~/rover_tests
 Update the Pi from the laptop:   ~/ros2_ws/tools/rover_pi/deploy_to_pi.sh [pi_address]
+
+LAPTOP CONTROL OVER ROS TOPICS (no ssh; mesh or hotspot; 2026-12-21)
+ Pi:      rover-supervisor.service runs rover_supervisor.py from boot (install once: ./install_supervisor.sh,
+          remove: --remove). It owns the Fast DDS discovery server on the Pi (mesh address when bat0 is up,
+          else the Wi-Fi address) and restarts itself when the network changes. Log: logs/supervisor.log,
+          script output: logs/supervisor_action.log.
+ Laptop:  ~/ros2_ws/tools/rover_pi/rover_teleop.py [--mesh | --hotspot | --pi ADDR]   (network picked by itself)
+          keys: 1 mapping  2 explore (asks minutes)  3 stop + save (asks name)  4 stop, no save  Esc quit
+          drive keys ONLY while mapping: w x a d q e, s/space stop (auto stop 8 s; Pi stops 0.5 s after link loss)
+          one shot: rover_teleop.py status | explore [MIN] | mapping | stop [NAME] | stop-nosave | ping
+ Topics:  /rover/cmd (String JSON, carries the laptop clock: the Pi sets its clock), /rover/drive
+          (TwistStamped -> /cmd_vel, mapping only, |v| <= 0.3, |w| <= 1.2), /rover/status (String JSON, 1 Hz).
+          The stacks it starts join the same graph: explore_start.sh / mapping_start.sh --mesh | --server.
 Logs: ~/rover_tests/logs/<test>_<date>_<time>.csv   (the Pi clock may be wrong - names stay unique)
 PORTS (env.sh): by USB socket, NOT by-id (ESP32 and X2 are both CP2102 serial 0001 -> by-id collides):
   ESP32 = blue USB 3 top ($ESP_PORT), X2 LiDAR = black USB 2 top ($LIDAR_PORT). Keep them in these sockets.
