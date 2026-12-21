@@ -2,15 +2,15 @@
 """ROVER SUPERVISOR (Pi, 2026-12-21): laptop control over ROS topics, no ssh. Runs from boot as the systemd
 service rover-supervisor.service (install_supervisor.sh); the laptop side is rover_teleop.py.
 
-Network: owns the Fast DDS discovery server ON THE PI (server_up.sh) on the mesh address (bat0
-192.168.123.x) when the mesh is up, else on the Wi-Fi address (hotspot). The rover stack it starts joins
-the same graph (explore_start.sh / mapping_start.sh --mesh | --server), so the laptop sees every topic.
-When the address changes (mesh started or stopped) it exits; systemd restarts it on the new address.
+Network: MESH ONLY (2026-12-21). Waits until bat0 has 192.168.123.2, then owns the Fast DDS discovery
+server ON THE PI (server_up.sh). The rover stack it starts joins the same graph (explore_start.sh /
+mapping_start.sh --mesh), so the laptop sees every topic. If the mesh goes down it exits; systemd restarts it
+and it waits for the mesh again.
 
 Topics (domain 34):
   /rover/cmd     std_msgs/String  in   JSON {"id", "cmd", "t" (laptop clock), ...}:
-                   explore {"minutes": 6}  -> MINUTES=N explore_start.sh --mesh|--server   (only when idle)
-                   mapping                 -> mapping_start.sh --mesh|--server             (only when idle)
+                   explore {"minutes": 6}  -> MINUTES=N explore_start.sh --mesh   (only when idle)
+                   mapping                 -> mapping_start.sh --mesh             (only when idle)
                    stop {"name": "x"} | {"nosave": true} -> explore_stop.sh / mapping_stop.sh (always)
                    ping                    -> only sets the clock and answers
                  Every command first sets the Pi clock from "t" when it is off by > 2 s.
@@ -18,8 +18,8 @@ Topics (domain 34):
                    (never during exploration: no takeover). Limited to |v| <= 0.3 m/s, |w| <= 1.2 rad/s.
                    Nothing for 0.5 s -> one zero command (the bridge and the ESP32 also stop by themselves).
   /rover/status  std_msgs/String  out  JSON once a second (latched): state idle|mapping|exploring, busy
-                   (starting / stopping), network, run time, goals / reached / gave up / FAULTs, last event,
-                   load, temperature, Wi-Fi signal, the last command's answer.
+                   (starting / stopping), run time, goals / reached / gave up / FAULTs, last event,
+                   load, temperature, mesh link quality (BATMAN TQ), the last command's answer.
 Logs: logs/supervisor.log (this node), logs/supervisor_action.log (output of the scripts it runs)."""
 import json
 import os
@@ -56,12 +56,9 @@ def ip_of(dev, prefix=''):
 
 
 def network():
-    """(mode, address): the mesh when bat0 has its address, else the hotspot (Wi-Fi), else (None, None)."""
-    a = ip_of('bat0', '192.168.123.')
-    if a:
-        return 'mesh', a
-    a = ip_of('wlan0')
-    return ('server', a) if a else (None, None)
+    """('mesh', '192.168.123.2') when bat0 has the rover's mesh address, else (None, None)"""
+    a = ip_of('bat0', '192.168.123.2')
+    return ('mesh', a) if a else (None, None)
 
 
 # ---- network + discovery server, before rclpy reads the environment ----
@@ -69,7 +66,7 @@ MODE, ADDR = network()
 while ADDR is None:
     time.sleep(2.0)
     MODE, ADDR = network()
-r = subprocess.run(['bash', '-c', 'source %s/server_up.sh %s; [ $SERVER_OK = 1 ]' % (HERE, MODE)],
+r = subprocess.run(['bash', '-c', 'source %s/server_up.sh; [ $SERVER_OK = 1 ]' % HERE],
                    capture_output=True, text=True)
 log('network %s %s | %s' % (MODE, ADDR, r.stdout.strip().replace('\n', ' | ')))
 if r.returncode != 0:
@@ -176,7 +173,7 @@ class Supervisor(Node):
             c = {'cmd': msg.data.strip()}
         self.set_clock(c.get('t'))
         cmd, st, busy = c.get('cmd', ''), self.state(fresh=True), self.busy()
-        flag = '--mesh' if MODE == 'mesh' else '--server'
+        flag = '--mesh'
         if cmd == 'ping':
             return self.answer(c, True, 'pong (%s, %s)' % (st, busy or 'not busy'))
         if cmd in ('explore', 'mapping'):
@@ -258,17 +255,12 @@ class Supervisor(Node):
         if st == 'exploring' or (busy and self.run.get('kind') == 'explore'):
             self.scan_explore_log()
         if time.time() - self.wifi_t > 5.0:
-            if MODE == 'mesh':                # IBSS gives no signal: BATMAN link quality TQ (0-255) instead
-                out = subprocess.run(['sudo', '-n', 'batctl', 'o'], capture_output=True, text=True).stdout
-                tq = [int(x) for x in re.findall(r'^\s*\*.*?\(\s*(\d+)\)', out, re.M)]
-                self.wifi = 'TQ %d/255' % max(tq) if tq else 'TQ -'
-            else:
-                out = subprocess.run(['iw', 'dev', 'wlan0', 'link'], capture_output=True, text=True).stdout
-                m = re.search(r'signal:\s*(-?\d+)', out)
-                self.wifi = '%s dBm' % m.group(1) if m else 'not connected'
+            out = subprocess.run(['sudo', '-n', 'batctl', 'o'], capture_output=True, text=True).stdout
+            tq = [int(x) for x in re.findall(r'^\s*\*.*?\(\s*(\d+)\)', out, re.M)]   # IBSS: no signal dBm
+            self.wifi = 'TQ %d/255' % max(tq) if tq else 'TQ -'
             self.wifi_t = time.time()
         act = tail(os.path.join(LOGS, 'supervisor_action.log')).strip().splitlines()
-        s = {'t': time.time(), 'state': st, 'busy': busy, 'net': 'mesh' if MODE == 'mesh' else 'hotspot',
+        s = {'t': time.time(), 'state': st, 'busy': busy, 'net': 'mesh',
              'addr': ADDR, 'run': self.run,
              'elapsed': round(time.time() - self.run['started']) if self.run.get('started') and
              (st != 'idle' or busy) else 0,

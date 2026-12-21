@@ -18,13 +18,9 @@ if [ -n "$ROVER_PEER" ]; then export ROS_STATIC_PEERS=$ROVER_PEER; fi   # (if-fo
 # started by mapping_start.sh --mesh), so the rover never depends on the laptop; the laptop joins the same
 # server (laptop_mesh_env.sh) -> every topic can cross the mesh to the laptop.
 ROVER_NET=${ROVER_NET:-$(cat ~/rover_tests/logs/net_mode 2>/dev/null)}
-# SERVER (2026-12-21): the same discovery-server graph on the hotspot, for laptop control (rover_supervisor.py,
-# laptop rover_teleop.py). Both modes take the server address from logs/server_ip (server_up.sh writes it).
-if [ "$ROVER_NET" = "mesh" ] || [ "$ROVER_NET" = "server" ]; then
+if [ "$ROVER_NET" = "mesh" ]; then
   unset ROS_AUTOMATIC_DISCOVERY_RANGE ROS_STATIC_PEERS
-  _SRV=$(cat ~/rover_tests/logs/server_ip 2>/dev/null); _SRV=${_SRV:-192.168.123.2}
-  _XML=~/rover_tests/logs/super_client_$_SRV.xml
-  [ -f $_XML ] || sed "s/192\.168\.123\.2/$_SRV/" ~/rover_tests/super_client_pi.xml > $_XML
-  export ROS_DISCOVERY_SERVER=$_SRV:11811 FASTRTPS_DEFAULT_PROFILES_FILE=$_XML
+  export ROS_DISCOVERY_SERVER=192.168.123.2:11811 \
+         FASTRTPS_DEFAULT_PROFILES_FILE=$HOME/rover_tests/super_client_pi.xml
 fi
 true

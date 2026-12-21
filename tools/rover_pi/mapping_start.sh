@@ -13,9 +13,8 @@ HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $HERE/logs ~/maps
 MODE=local
 [ "$1" = "--peer" ] && export ROVER_PEER=${2:-10.69.97.26}    # publish to the laptop over Wi-Fi
 [ "$1" = "--mesh" ] && MODE=mesh
-[ "$1" = "--server" ] && MODE=server      # the same on the hotspot (rover_supervisor.py / laptop rover_teleop.py)
 if [ $MODE != local ]; then              # discovery server first: env.sh reads its address
-  source $HERE/server_up.sh $MODE; [ $SERVER_OK = 1 ] || exit 1
+  source $HERE/server_up.sh; [ $SERVER_OK = 1 ] || exit 1
 fi
 echo $MODE > $HERE/logs/net_mode          # env.sh (and drive_keys / mapping_stop) follow this mode
 source $HERE/env.sh

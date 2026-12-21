@@ -4,9 +4,8 @@
 #   ./explore_start.sh                 Pi-only ROS graph
 #   ./explore_start.sh --peer [ip]     also visible on the laptop over plain Wi-Fi (laptop_wifi_env.sh; rviz2)
 #   ./explore_start.sh --mesh          over the BATMAN-adv MESH: discovery server ON THE PI (server_up.sh) +
-#                                      explorer_relay (/mesh/map, /mesh/tf), as mapping_start.sh --mesh
-#   ./explore_start.sh --server        the same on the hotspot (the Pi's Wi-Fi address). Both are what
-#                                      rover_supervisor.py uses: laptop control with rover_teleop.py
+#                                      explorer_relay (/mesh/map, /mesh/tf), as mapping_start.sh --mesh.
+#                                      rover_supervisor.py uses it: laptop control with rover_teleop.py
 #   MINUTES=5 ./explore_start.sh ...   stop by itself after 5 min (map saved as explore_<time>); 0 = never
 #   BAG=1 ./explore_start.sh ...       also record /cmd_vel*, /esp32/drive (targets + PWM), /joint_states, /odom,
 #                                      /wheel/odom, /imu, /rosout to logs/bag_<time> (drive diagnostics)
@@ -18,9 +17,8 @@ HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $HERE/logs ~/maps
 MODE=local
 [ "$1" = "--peer" ] && export ROVER_PEER=${2:-10.189.50.26}
 [ "$1" = "--mesh" ] && MODE=mesh
-[ "$1" = "--server" ] && MODE=server
 if [ $MODE != local ]; then              # discovery server first: env.sh reads its address
-  source $HERE/server_up.sh $MODE; [ $SERVER_OK = 1 ] || exit 1
+  source $HERE/server_up.sh; [ $SERVER_OK = 1 ] || exit 1
 fi
 echo $MODE > $HERE/logs/net_mode             # env.sh (explore_stop.sh) follows this mode
 echo "$ROVER_PEER" > $HERE/logs/peer          # explore_stop.sh joins the same ROS graph

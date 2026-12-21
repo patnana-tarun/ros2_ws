@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """ROVER TELEOP (LAPTOP, 2026-12-21): control the rover over ROS topics, no ssh. The Pi side is
-rover_supervisor.py (systemd service from boot). Works over the mesh and the hotspot.
+rover_supervisor.py (systemd service from boot). MESH ONLY (BATMAN-adv; Pi 192.168.123.2, laptop .1):
+both sides: sudo ~/demo_com/start-mesh.sh first.
 
-    ~/ros2_ws/tools/rover_pi/rover_teleop.py              keyboard control (network picked by itself)
-    ~/ros2_ws/tools/rover_pi/rover_teleop.py --mesh       Pi at 192.168.123.2 (BATMAN-adv)
-    ~/ros2_ws/tools/rover_pi/rover_teleop.py --hotspot    Pi at 10.189.50.79   (or --pi ADDRESS)
+    ~/ros2_ws/tools/rover_pi/rover_teleop.py              keyboard control
 One command and exit (scripts, tests):
     rover_teleop.py status | explore [MIN] | mapping | stop [NAME] | stop-nosave | ping
 
@@ -24,31 +23,17 @@ import termios
 import time
 import tty
 
-PI_MESH, PI_HOTSPOT = '192.168.123.2', '10.189.50.79'
+PI = '192.168.123.2'
 V, ARC, SPIN, AUTO_STOP = 0.25, 0.5, 1.0, 8.0
 KEYS = {'w': (V, 0.0, 'FORWARD'), 'x': (-V, 0.0, 'REVERSE'), 'a': (V, ARC, 'ARC LEFT'),
         'd': (V, -ARC, 'ARC RIGHT'), 'q': (0.0, SPIN, 'SPIN LEFT'), 'e': (0.0, -SPIN, 'SPIN RIGHT'),
         's': (0.0, 0.0, 'STOP'), ' ': (0.0, 0.0, 'STOP')}
 
 
-def laptop_has(prefix):
-    out = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'up'], capture_output=True, text=True).stdout
-    return prefix in out
-
-
-def pick_pi(argv):
-    if '--pi' in argv:
-        return argv[argv.index('--pi') + 1]
-    if '--mesh' in argv:
-        return PI_MESH
-    if '--hotspot' in argv:
-        return PI_HOTSPOT
-    return PI_MESH if laptop_has('192.168.123.1/') else PI_HOTSPOT
-
-
-argv = sys.argv[1:]
-PI = pick_pi(argv)
-args = [a for i, a in enumerate(argv) if not a.startswith('--') and (i == 0 or argv[i - 1] != '--pi')]
+args = [a for a in sys.argv[1:] if not a.startswith('--')]
+_up = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'dev', 'bat0', 'up'], capture_output=True, text=True).stdout
+if '192.168.123.1/' not in _up:
+    sys.exit('NO MESH on the laptop: bat0 is down or has no 192.168.123.1 (sudo ~/demo_com/start-mesh.sh)')
 for k in ('ROS_AUTOMATIC_DISCOVERY_RANGE', 'ROS_STATIC_PEERS', 'ROS_LOCALHOST_ONLY',
           'FASTRTPS_DEFAULT_PROFILES_FILE'):
     os.environ.pop(k, None)
