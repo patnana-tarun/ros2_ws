@@ -156,8 +156,9 @@ class Supervisor(Node):
 
     def set_clock(self, t):
         if t and abs(time.time() - float(t)) > 2.0:
+            off = time.time() - float(t)
             subprocess.run(['sudo', '-n', 'date', '-s', '@%.3f' % float(t)], capture_output=True)
-            log('clock set from the laptop (was off by %.0f s)' % (time.time() - float(t)))
+            log('clock set from the laptop (was off by %.0f s)' % off)
 
     def start_script(self, label, cmd, extra_env=None):
         env = dict(CHILD_ENV, **(extra_env or {}))

@@ -32,7 +32,7 @@ KEYS = {'w': (V, 0.0, 'FORWARD'), 'x': (-V, 0.0, 'REVERSE'), 'a': (V, ARC, 'ARC 
 
 
 def laptop_has(prefix):
-    out = subprocess.run(['ip', '-4', '-o', 'addr'], capture_output=True, text=True).stdout
+    out = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'up'], capture_output=True, text=True).stdout
     return prefix in out
 
 
