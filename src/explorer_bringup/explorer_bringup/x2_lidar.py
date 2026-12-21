@@ -21,6 +21,7 @@ vibration does not spoil the ESP32 gyro calibration. Starts paused until the fir
 import math
 import struct
 
+import os
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -185,11 +186,27 @@ class X2Lidar(Node):
             self.ser.close()
 
 
+def spin(node):
+    """Spin with rclpy's EventsExecutor (C++ event queue, one thread, same callbacks). The default
+    SingleThreadedExecutor rebuilds its wait set in Python on every wake-up: 70-84 % of this node's CPU
+    on the Pi (py-spy, 2026-12-21). ROVER_EXECUTOR=single restores the default executor."""
+    if os.environ.get('ROVER_EXECUTOR', 'events') == 'single':
+        rclpy.spin(node)
+        return
+    from rclpy.experimental import EventsExecutor
+    ex = EventsExecutor()
+    ex.add_node(node)
+    try:
+        ex.spin()
+    finally:
+        ex.shutdown()
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = X2Lidar()
     try:
-        rclpy.spin(node)
+        spin(node)
     except KeyboardInterrupt:
         pass
     finally:

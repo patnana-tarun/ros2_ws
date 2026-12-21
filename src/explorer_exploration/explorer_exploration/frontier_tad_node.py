@@ -27,6 +27,7 @@ file for why this keeps the two nodes decoupled).
 """
 
 import numpy as np
+import os
 import rclpy
 from scipy import sparse
 from scipy.sparse.csgraph import dijkstra
@@ -526,11 +527,27 @@ class FrontierTADNode(Node):
         self.marker_pub.publish(marker_array)
 
 
+def spin(node):
+    """Spin with rclpy's EventsExecutor (C++ event queue, one thread, same callbacks). The default
+    SingleThreadedExecutor rebuilds its wait set in Python on every wake-up: 70-84 % of this node's CPU
+    on the Pi (py-spy, 2026-12-21). ROVER_EXECUTOR=single restores the default executor."""
+    if os.environ.get('ROVER_EXECUTOR', 'events') == 'single':
+        rclpy.spin(node)
+        return
+    from rclpy.experimental import EventsExecutor
+    ex = EventsExecutor()
+    ex.add_node(node)
+    try:
+        ex.spin()
+    finally:
+        ex.shutdown()
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = FrontierTADNode()
     try:
-        rclpy.spin(node)
+        spin(node)
     except KeyboardInterrupt:
         pass
     finally:
