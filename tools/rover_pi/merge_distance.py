@@ -10,9 +10,11 @@ map_gap_s (2026-12-19, user's definition: time between consecutive map arrivals)
   a map arrived in the row's last 1 s (map_active) -> the completed gap, that arrival minus the one before;
   otherwise the open gap so far = row time minus the last arrival, which grows every second while no map
   arrives (an outage counts up 1, 2, ... 59 s and the row where the map comes back shows the full gap).
-Before 2026-12-19 it was the gap between the last two arrivals: it only changed when a map arrived."""
+Before 2026-12-19 it was the gap between the last two arrivals: it only changed when a map arrived.
+On-time PDR columns (2026-12-22, ontime_pdr.py): late = lost for its window; added when MAP_ARRIVALS is the black-box log."""
 import bisect, csv, json, math, os, re, statistics, sys
 import comm_score as cs
+import ontime_pdr
 
 metrics, dist, t0, t1, out = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
 raw = sys.argv[6] if len(sys.argv) > 6 else ''
@@ -68,6 +70,9 @@ for x in rows:
     x['map_gap_s'] = '' if math.isnan(g) else '%.2f' % g
     gaps += x['map_gap_s'] != ''
 extra = ['map_gap_s'] if raw else []
+# ON-TIME PDR (ontime_pdr.py, 2026-12-22): a message counts only if it arrived inside its window
+if raw.endswith('.log') and ontime_pdr.add_columns(rows, raw):
+    extra += ontime_pdr.COLS
 # COMM QUALITY per row (comm_score.py): S terms + Q for every weight set, S_gap from the row's
 # map_gap_s (above); a row with no map latency in its window keeps the last known one.
 last_ml = math.nan
@@ -105,6 +110,14 @@ if rows:
         maps = [float(x['timestamp']) for x in rows if x.get('map_active') == '1']
     sc = cs.run_scores(rows, maps, t0, min(t1, float(rows[-1]['timestamp'])))
     txt = cs.report(sc)
+    if 'tf_pdr_ontime_percent' in extra:     # the same score with the on-time TF PDR (not the main score yet)
+        sc_ot = cs.run_scores([dict(x, tf_pdr_percent=x['tf_pdr_ontime_percent']) for x in rows], maps, t0,
+                              min(t1, float(rows[-1]['timestamp'])))
+        mp = [float(x['map_pdr_ontime_percent']) for x in rows if x['map_pdr_ontime_percent'] != '']
+        sc['ontime'] = dict(tf_pdr_mean=sc_ot['tf_pdr_mean'], S_tf_pdr=sc_ot['S']['tf_pdr'], Q=sc_ot['Q'],
+                            map_pdr_mean=statistics.mean(mp) if mp else math.nan)
+        txt += ('\n  ON-TIME PDR (late = lost): TF mean %.1f %% -> S %.2f | map mean %.1f %% | Q FINAL with it %.3f'
+                % (sc_ot['tf_pdr_mean'], sc_ot['S']['tf_pdr'], sc['ontime']['map_pdr_mean'], sc_ot['Q']['final']))
     print(txt)
     with open(os.path.splitext(out)[0] + '_score.txt', 'w') as fh:
         fh.write(txt + '\n' + json.dumps(sc, indent=1) + '\n')
