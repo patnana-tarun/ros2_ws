@@ -44,6 +44,7 @@ for fn in sorted(glob.glob(POST + '/merged_2026121[89]_*.csv') + glob.glob(POST 
     if len(R) < 60:
         continue
     rows = cq.replay(POST + '/tf_blackbox_hops.log', 0, 0, times=[float(r['timestamp']) for r in R])
+    rows[0]['arrivals'] = cq.replay.arrivals
     for r, m in zip(rows, R):
         r['old_pdr'], r['old_lat'] = f(m['tf_pdr_percent']), f(m['tf_latency_avg_ms'])
     recs.append((os.path.basename(fn)[7:22], 'Pi->laptop', rows))
@@ -53,6 +54,7 @@ for key in sorted({(r['scenario_id'], r['run_id']) for r in pre}, key=lambda k: 
     if len(R) < 30:
         continue
     rows = cq.replay(PRE + '/tf_blackbox_hops.log', 0, 0, times=[float(r['timestamp']) for r in R])
+    rows[0]['arrivals'] = cq.replay.arrivals
     for r, m in zip(rows, R):
         r['old_pdr'], r['old_lat'] = f(m['tf_pdr_percent']), f(m['tf_latency_avg_ms'])
     recs.append(('25Oct sc%s/%s' % key, 'laptop->Pi', rows))
@@ -124,9 +126,10 @@ for name, _, rows in recs:
     for i in range(0, len(rows) - 59, 60):
         s = [r for r in rows[i:i + 60] if r['source'] in ('ok', 'LINK')]
         if len(s) >= 30:
-            seg.append([statistics.mean(r['s_' + c] for r in s) for c in CR])
+            S = cq.run_terms(rows[i:i + 60], rows[0]['arrivals'])
+            seg.append([S[c] for c in CR])
 X = np.array(seg)
-say('## 2. Weights (criteria = mean of the per-second S in 60 s segments; %d segments)' % len(X))
+say('## 2. Weights (60 s segments, %d of them: S_gap by the project gap rule, the others the mean per-second S)' % len(X))
 say()
 
 

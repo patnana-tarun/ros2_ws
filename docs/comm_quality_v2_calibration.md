@@ -13,20 +13,20 @@ Seconds with no map for > 6 s: 1309. Prediction set (backstop not yet firing): 7
 | TF latency (receiver avg) | 15 % (191 of 1309) | 0.874 |
 | TF latency p95 | 3 % (34 of 1309) | 0.870 |
 
-## 2. Weights (criteria = mean of the per-second S in 60 s segments; 135 segments)
+## 2. Weights (60 s segments, 135 of them: S_gap by the project gap rule, the others the mean per-second S)
 
 | Method | map_gap | map_lat | tf_pdr | tf_lat |
 |---|---|---|---|---|
 | subjective | 0.450 | 0.250 | 0.100 | 0.200 |
 | AHP | 0.467 | 0.277 | 0.095 | 0.160 |
-| CRITIC | 0.322 | 0.217 | 0.200 | 0.262 |
-| Entropy | 0.167 | 0.218 | 0.188 | 0.427 |
-| MEREC | 0.399 | 0.163 | 0.188 | 0.250 |
+| CRITIC | 0.309 | 0.216 | 0.202 | 0.273 |
+| Entropy | 0.254 | 0.195 | 0.168 | 0.382 |
+| MEREC | 0.268 | 0.209 | 0.229 | 0.295 |
 
 AHP consistency ratio CR = 0.011 (OK, < 0.10).
 
-Kendall tau of the segment ranking vs subjective: AHP 0.99, CRITIC 0.96, Entropy 0.93, MEREC 0.97
-Sensitivity, subjective weights each +/-20 % at random (2000 trials): worst Kendall tau 0.972.
+Kendall tau of the segment ranking vs subjective: AHP 0.99, CRITIC 0.96, Entropy 0.95, MEREC 0.95
+Sensitivity, subjective weights each +/-20 % at random (2000 trials): worst Kendall tau 0.973.
 
 ## 3. Early-warning rules, replayed second by second (persistence 3 s, clear after 5 s)
 

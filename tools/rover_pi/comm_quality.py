@@ -36,9 +36,9 @@ WEIGHTS = {
     'subjective': {'map_gap': 0.45, 'map_lat': 0.25, 'tf_lat': 0.20, 'tf_pdr': 0.10},
     # from comm_calibrate.py, 135 segments of 60 s (18-22 Dec + 25 Oct), cross-checks only
     'ahp': {'map_gap': 0.467, 'map_lat': 0.277, 'tf_pdr': 0.095, 'tf_lat': 0.160},
-    'critic': {'map_gap': 0.322, 'map_lat': 0.217, 'tf_pdr': 0.200, 'tf_lat': 0.262},
-    'entropy': {'map_gap': 0.167, 'map_lat': 0.218, 'tf_pdr': 0.188, 'tf_lat': 0.427},
-    'merec': {'map_gap': 0.399, 'map_lat': 0.163, 'tf_pdr': 0.188, 'tf_lat': 0.250},
+    'critic': {'map_gap': 0.309, 'map_lat': 0.216, 'tf_pdr': 0.202, 'tf_lat': 0.273},
+    'entropy': {'map_gap': 0.254, 'map_lat': 0.195, 'tf_pdr': 0.168, 'tf_lat': 0.382},
+    'merec': {'map_gap': 0.268, 'map_lat': 0.209, 'tf_pdr': 0.229, 'tf_lat': 0.295},
 }
 FINAL = 'subjective'
 # early-warning thresholds (comm_calibrate.py); persistence in seconds
@@ -79,6 +79,26 @@ def s_terms(r):
             'map_lat': lin(r.get('map_lat_ms'), *ANCHORS['map_lat']),
             'tf_pdr': lin(r.get('tf_pdr_ot') if r.get('tf_pdr_ot') is not None else 0.0, *ANCHORS['tf_pdr']),
             'tf_lat': lin(r.get('tf_lat_p95_ms'), *ANCHORS['tf_lat'])}
+
+
+def gap_score(arrivals, t0, t1):
+    """Run-level S_gap, the project's definition (comm_score.run_scores): every gap between map arrivals in
+    [t0, t1] (edges included) is scored by its k, weighted by its length."""
+    m = sorted(t for t in arrivals if t0 <= t <= t1)
+    gaps = [b - a for a, b in zip(m, m[1:])] + ([m[0] - t0 + 1.0, t1 - m[-1] + 1.0] if m else [t1 - t0 + 1.0])
+    tot = sum(gaps)
+    return sum(g * K_VALUE.get(k_of(g), 0.0) for g in gaps) / tot if tot else 1.0
+
+
+def run_terms(rows, arrivals):
+    """Run-level S per criterion: S_gap by gap_score, the others the mean of the per-second S over the
+    seconds with the sender running (source ok / LINK)."""
+    ok = [r for r in rows if r['source'] in ('ok', 'LINK')]
+    if not ok:
+        return None
+    S = {c: statistics.mean(r['s_' + c] for r in ok) for c in CRITERIA}
+    S['map_gap'] = gap_score(arrivals, rows[0]['t'], rows[-1]['t'])
+    return S
 
 
 def q_of(s, name=None):
@@ -290,11 +310,13 @@ def replay(log_path, t0, t1, step=1.0, times=None):
     result is the live computation, fed the same lines in the same order."""
     times = list(times) if times is not None else [t0 + i * step for i in range(int((t1 - t0) / step) + 1)]
     q, rows, i = Quality(), [], 0
+    replay.arrivals = []
     with open(log_path, errors='replace') as fh:
         for line in fh:
             if i >= len(times):
                 break
             if 'BLACK BOX LOG OPENED' in line:     # receiver restarted: start from nothing
+                replay.arrivals += q.map_arrivals
                 q = Quality()
             t = q.feed(line)
             if t is None or t < times[0] - 120:
@@ -305,4 +327,5 @@ def replay(log_path, t0, t1, step=1.0, times=None):
     while i < len(times):
         rows.append(q.row(times[i]))
         i += 1
+    replay.arrivals += q.map_arrivals            # map arrival times seen (for gap_score)
     return rows

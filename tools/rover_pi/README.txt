@@ -75,6 +75,19 @@ MAPPING (SLAM on the Pi, no mesh needed):
               Merged CSV: s_* terms + q_final, q_subjective, q_ahp, q_merec, q_critic, q_entropy per row;
               whole recording -> merged_<stamp>_score.txt + one row in comm_scores.csv
    RViz:      ./mesh_view.sh  (map + TF from the MESH DATA only; plain rviz2 on raw topics stalls the EKF)   receiver: laptop_mesh.sh status|stop
+   MISSION (2026-12-22, ONE command = exploration + communication; mesh up on both first):
+     ~/ros2_ws/tools/rover_pi/mission.sh start [MIN] [--laptop-at X,Y] [--view]
+         checks (mesh, Pi clock < 5 ms, rover IDLE) -> explore MIN min (rover still ~15 s, then MOVES) ->
+         recording (receiver + Pi distance log) -> [--view: mesh-only RViz] -> LIVE COMMUNICATION MONITOR here:
+         1 line/s + messages WATCH (early) -> WARNING -> DEPLOY (map age > 7 s, relay backstop, unchanged)
+         ends by itself when the explore timer stops the rover; Ctrl+C (or mission.sh stop) = stop rover now
+         -> merged_<stamp>.csv/.xlsx/_score.txt (+ v2 columns, QUALITY v2 score) + mission_<stamp>_events.log
+     mission.sh start --still   same, but SLAM mapping only and the rover stays still (communication test)
+     QUALITY v2 (comm_quality.py; calibration: comm_calibrate.py -> docs/comm_quality_v2_calibration.md):
+         Q = 0.45 S(map gap) + 0.25 S(map latency) + 0.10 S(on-time TF PDR) + 0.20 S(TF latency p95)
+         WATCH Q < 0.90 or TQ < 200 for 5 s | WARNING Q < 0.70, or 2+ of TF p95 > 500 ms, on-time TF PDR < 80 %,
+         map latency > 1000 ms, TQ < 150, for 3 s | clear after 5 s good | DEPLOY map age > 7 s at once
+         ROVER = heartbeats arrive but no TF (rover-side stall) | OFF = route good, nothing sent. No RSSI.
  ./system_check.sh [soak_s] [--no-drop]   ONE-COMMAND CHECK of everything, power OFF, rover STILL:
                    preflight -> mapping.launch.py (robot+EKF+X2+SLAM) -> nodes/rates/TF/map -> REAL ESP32
                    USB drop (unbind/bind: X2 must pause, gyro re-calibrate, /scan resume, odom no jump)
