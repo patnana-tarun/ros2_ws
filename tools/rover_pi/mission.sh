@@ -16,6 +16,7 @@
 #   (+ v2 columns and the quality v2 score) and mission_<stamp>_events.log (every warning message).
 #   ./mission.sh start --still ...   communication test only: SLAM mapping, NO exploration, the rover stays
 #       still (unless driven with rover_teleop.py keys); ends with Ctrl+C (map saved as mission_<stamp>)
+#   ./mission.sh start --attach [--view]   record + monitor a run that is ALREADY going (sends no start)
 #   ./mission.sh stop      from another terminal: same as Ctrl+C
 #   ./mission.sh status    rover status + recording state
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -28,8 +29,8 @@ source $HERE/laptop_mesh_env.sh >/dev/null
 case "$1" in
 start)
   [ -f $STATE ] && { echo "a recording is already running ($(cut -d' ' -f3- $STATE)): $HERE/mesh_collect.sh stop"; exit 1; }
-  shift; MIN=6; LAP=0,0; VIEW=0; FORCE=""; STILL=0
-  while [ -n "$1" ]; do case "$1" in --laptop-at) LAP=$2; shift;; --view) VIEW=1;; --force) FORCE=--force;; --still) STILL=1;;
+  shift; MIN=6; LAP=0,0; VIEW=0; FORCE=""; STILL=0; ATTACH=0
+  while [ -n "$1" ]; do case "$1" in --laptop-at) LAP=$2; shift;; --view) VIEW=1;; --force) FORCE=--force;; --still) STILL=1;; --attach) ATTACH=1;;
     [0-9]*) MIN=$1;; esac; shift; done
   # ---- 1 checks (before anything moves)
   ping -c1 -W2 192.168.123.2 >/dev/null || { echo "Pi 192.168.123.2 not reachable over the mesh (start the mesh on both)"; exit 1; }
@@ -38,6 +39,8 @@ start)
   python3 -c "import sys; sys.exit(0 if abs(float('${OFF:-9}')) < 0.005 else 1)" 2>/dev/null || {
     [ -n "$FORCE" ] && echo "WARNING: clock offset >= 5 ms, latency values will be off (--force)" \
     || { echo "Pi clock NOT synced (< 5 ms needed). On the Pi: sudo systemctl restart chronyd; sudo chronyc makestep"; exit 1; }; }
+  PISTART=$(ssh $PI 'date +%s' < /dev/null)
+  if [ $ATTACH = 1 ]; then echo ">>> attaching to the run already going on the rover (no start command sent)"; else
   ST=$(timeout 25 python3 $HERE/rover_teleop.py status 2>&1)
   echo "$ST" | sed -n 1,2p
   echo "$ST" | grep -q "state: IDLE" || { echo "rover is not IDLE (or no status): not starting. Stop it first: $HERE/rover_teleop.py stop-nosave"; exit 1; }
@@ -48,6 +51,7 @@ start)
   else
     echo ">>> starting exploration, $MIN min. Rover still ~15 s, then it MOVES."
     A=$(timeout 30 python3 $HERE/rover_teleop.py explore $MIN | tail -1); echo "$A"; echo "$A" | grep -q "^OK" || { echo "explore was not accepted: nothing started"; exit 1; }
+  fi
   fi
   # ---- 3 wait for SLAM + relay, then record
   for i in $(seq 1 45); do
@@ -67,7 +71,7 @@ start)
   # ---- end watcher: the exploration timer fired, or SLAM is gone -> end the monitor (SIGINT = clean end)
   ( sleep 20
     while [ -f $STATE ]; do
-      ssh -o ConnectTimeout=5 $PI "{ [ $STILL = 0 ] && grep -q firing ~/rover_tests/logs/explore_timer.log 2>/dev/null; } || ! pgrep -f lib/slam_toolbox/ >/dev/null" < /dev/null \
+      ssh -o ConnectTimeout=5 $PI "{ [ $STILL = 0 ] && [ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q firing ~/rover_tests/logs/explore_timer.log; } || ! pgrep -f lib/slam_toolbox/ >/dev/null" < /dev/null \
         && { echo "$(date +%T)  exploration ended on the rover (timer / stack stopped)" | tee -a $EV; touch $OUT/logs/mission.ended
              pkill -INT -f "comm_monitor.py $OUT/tf_blackbox_hops.log"; break; }
       sleep 5
