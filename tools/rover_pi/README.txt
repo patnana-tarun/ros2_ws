@@ -74,7 +74,7 @@ MAPPING (SLAM on the Pi, no mesh needed):
               Live view: Q with all six weight sets (Qfin = FINAL 0.25/0.15/0.20/0.40) + k (maps missed) every second.
               Merged CSV: s_* terms + q_final, q_subjective, q_ahp, q_merec, q_critic, q_entropy per row;
               whole recording -> merged_<stamp>_score.txt + one row in comm_scores.csv
-   RViz:      source ~/ros2_ws/tools/rover_pi/laptop_mesh_env.sh; rviz2      receiver: laptop_mesh.sh status|stop
+   RViz:      ./mesh_view.sh  (map + TF from the MESH DATA only; plain rviz2 on raw topics stalls the EKF)   receiver: laptop_mesh.sh status|stop
  ./system_check.sh [soak_s] [--no-drop]   ONE-COMMAND CHECK of everything, power OFF, rover STILL:
                    preflight -> mapping.launch.py (robot+EKF+X2+SLAM) -> nodes/rates/TF/map -> REAL ESP32
                    USB drop (unbind/bind: X2 must pause, gyro re-calibrate, /scan resume, odom no jump)
