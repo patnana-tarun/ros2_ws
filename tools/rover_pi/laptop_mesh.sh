@@ -1,15 +1,18 @@
 #!/bin/bash
 # LAPTOP side of the BATMAN-adv mesh (rover Pi 192.168.123.2 -> laptop 192.168.123.1). Runs on the LAPTOP only.
 # The Fast DDS discovery server runs ON THE PI (192.168.123.2:11811, started by mesh_drive.sh / mapping_start.sh --mesh).
-#   ./laptop_mesh.sh start [st|mt]   receiver, idle until a recording starts:
+#   ./laptop_mesh.sh start [one|st|mt]   receiver, idle until a recording starts:
+#                               one = receiver_one.py (DEFAULT since 2026-12-22): st + raw logger + /base/map, /base/tf
+#                                     for RViz in ONE process = one copy of /mesh/* over the mesh
 #                               st = tf_rolling_metrics_st_node (single-threaded, recommended: true latency)
-#                               mt = original tf_rolling_metrics_node (multi-threaded, default, unchanged)
+#                               mt = original tf_rolling_metrics_node (multi-threaded, unchanged)
 #                               + raw_mesh_event_logger. Code: ~/mesh_rx_ws (Pi's receiver + the st files)
 #   ./laptop_mesh.sh cmd WORD   send start / stop / exit to the receiver (mesh_collect.sh does this for you)
 #   ./laptop_mesh.sh status     mesh neighbours, Pi, receiver, CSV rows
 #   ./laptop_mesh.sh stop       stop the receiver
 # Recording with distance: ./mesh_collect.sh start | stop.  RViz: source laptop_mesh_env.sh; rviz2
 # Results: ~/ros2_ws/data/mesh_results_pi_to_laptop/ (settings: ~/mesh_rx_ws/receiver_pi_to_laptop.yaml)
+HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=~/ros2_ws/data/mesh_results_pi_to_laptop; mkdir -p $OUT/logs
 PARAMS=~/mesh_rx_ws/receiver_pi_to_laptop.yaml
 PROFILE=$HOME/ros2_ws/tools/rover_pi/super_client_pi.xml
@@ -22,12 +25,18 @@ rx_up() { pgrep -f "__node:=tf_rolling_metrics_node" >/dev/null; }   # the recei
 case "$1" in
 start)
   ip -4 addr show bat0 2>/dev/null | grep -q 192.168.123.1 || { echo "NO MESH on the laptop: run  sudo ~/demo_com/start-mesh.sh"; exit 1; }
-  VAR=${2:-mt}; LAUNCH=receiver.launch.py; [ "$VAR" = st ] && LAUNCH=receiver_st.launch.py
-  if rx_up; then echo "receiver: already running ($(pgrep -af tf_rolling_metrics_st_node >/dev/null && echo st || echo mt); stop it first to switch)"; else
+  VAR=${2:-one}; LAUNCH=receiver.launch.py; [ "$VAR" = st ] && LAUNCH=receiver_st.launch.py
+  if rx_up; then echo "receiver: already running ($(pgrep -af receiver_one.py >/dev/null && echo one || (pgrep -af tf_rolling_metrics_st_node >/dev/null && echo st || echo mt))); stop it first to switch)"; else
     ( unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH PYTHONPATH
       source /opt/ros/jazzy/setup.bash; source ~/mesh_rx_ws/install/setup.bash; mesh_env
+      if [ "$VAR" = one ]; then   # one process = one copy of /mesh/* over the mesh (receiver_one.py)
+        setsid nohup python3 -u $HERE/receiver_one.py --ros-args --params-file $PARAMS \
+          -p explorer_mac:=2c:cf:67:34:1d:9c -r tf_rolling_metrics_node:__node:=tf_rolling_metrics_node \
+          > $OUT/logs/receiver_${VAR}_$(date +%m%d_%H%M%S).log 2>&1 < /dev/null &
+      else
       setsid nohup ros2 launch mesh_nodes $LAUNCH params_file:=$PARAMS \
           explorer_mac:=2c:cf:67:34:1d:9c > $OUT/logs/receiver_${VAR}_$(date +%m%d_%H%M%S).log 2>&1 < /dev/null &
+      fi
       echo $! > $OUT/logs/receiver.pgid )
     sleep 4; rx_up && echo "receiver ($VAR): started (raw logger records every /mesh message; metrics rows only while recording)" \
       || { echo "receiver FAILED: see $OUT/logs/"; exit 1; }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # DATA COLLECTION over the mesh, run on the LAPTOP. Needs: mesh on (both), SLAM running on the Pi (mesh_drive.sh).
-#   ./mesh_collect.sh start [--laptop-at X,Y] [--force] [--bg] [--mt]   (default: NEW single-threaded receiver;
+#   ./mesh_collect.sh start [--laptop-at X,Y] [--force] [--bg] [--mt]   [--st] (default: receiver_one.py, one process;
 #       --mt = the original multi-threaded one). A fresh receiver is started; recording start is confirmed.
 #       checks the Pi clock (chrony, |offset| < 5 ms), starts the receiver if needed, starts the Pi's
 #       distance logger (1 row/s, written on the Pi = no extra mesh traffic) and the receiver recording
@@ -23,8 +23,8 @@ PI=fyp@192.168.123.2
 case "$1" in
 start)
   [ -f $STATE ] && { echo "already recording since $(cut -d' ' -f3- $STATE) - run: $0 stop"; exit 1; }
-  shift; LAP="0,0"; FORCE=0; VAR=st; BG=0
-  while [ -n "$1" ]; do case "$1" in --laptop-at) LAP=$2; shift;; --force) FORCE=1;; --st) VAR=st;; --mt) VAR=mt;; --bg) BG=1;; esac; shift; done
+  shift; LAP="0,0"; FORCE=0; VAR=one; BG=0
+  while [ -n "$1" ]; do case "$1" in --laptop-at) LAP=$2; shift;; --force) FORCE=1;; --st) VAR=st;; --mt) VAR=mt;; --one) VAR=one;; --bg) BG=1;; esac; shift; done
   ping -c1 -W2 192.168.123.2 >/dev/null || { echo "Pi 192.168.123.2 not reachable over the mesh"; exit 1; }
   ssh -o ConnectTimeout=8 $PI 'pgrep -f lib/slam_toolbox/ >/dev/null' || { echo "SLAM is not running on the Pi: ssh -t $PI ~/rover_tests/mesh_drive.sh"; exit 1; }
   OFF=$(ssh $PI "chronyc tracking | awk '/System time/ {print (\$6==\"slow\" ? -\$4 : \$4)}'")
@@ -68,6 +68,8 @@ stop)
   scp -q $PI:rover_tests/logs/distance_$STAMP.csv $OUT/ || echo "WARNING: could not copy the distance CSV from the Pi"
   rm -f $STATE
   python3 $HERE/merge_distance.py $OUT/mesh_runs_hops.csv $OUT/distance_$STAMP.csv $T0 $T1 $OUT/merged_$STAMP.csv $OUT/tf_blackbox_hops.log
-  $HERE/csv_to_xlsx.sh $OUT/merged_$STAMP.csv ;;
+  $HERE/csv_to_xlsx.sh $OUT/merged_$STAMP.csv
+  # the mesh-only RViz (mesh_view.sh) reads /base/* from the receiver: give it an idle receiver again
+  pgrep -f "__node:=rviz_mesh" >/dev/null && $HERE/laptop_mesh.sh start one ;;
 *) sed -n 2,14p "$0" ;;
 esac

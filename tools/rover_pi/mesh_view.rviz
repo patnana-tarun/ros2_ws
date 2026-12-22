@@ -140,6 +140,110 @@ Visualization Manager:
                 right_rear_wheel: {}
     Update Interval: 0
     Value: true
+  - Alpha: 1
+    Class: rviz_default_plugins/RobotModel
+    Collision Enabled: false
+    Description File: ''
+    Description Source: Topic
+    Description Topic:
+      Depth: 5
+      Durability Policy: Transient Local
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /base/robot_description
+    Enabled: true
+    Links:
+      All Links Enabled: true
+      Expand Joint Details: false
+      Expand Link Details: false
+      Expand Tree: false
+      Link Tree Style: Links in Alphabetic Order
+      base_footprint:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+      base_link:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      imu_link:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      laser_frame:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+      left_bogie:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      left_front_wheel:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      left_middle_wheel:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      left_rear_wheel:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      left_rocker:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      lidar_link:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      pi_link:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      right_bogie:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      right_front_wheel:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      right_middle_wheel:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      right_rear_wheel:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+      right_rocker:
+        Alpha: 1
+        Show Axes: false
+        Show Trail: false
+        Value: true
+    Mass Properties:
+      Inertia: false
+      Mass: false
+    Name: Robot (laptop URDF)
+    TF Prefix: ''
+    Update Interval: 0
+    Value: true
+    Visual Enabled: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
