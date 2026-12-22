@@ -49,8 +49,17 @@ if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh
   echo $! > $HERE/logs/relay.pgid
 fi
 echo "ESP32 ready; waiting for SLAM + Nav2 to activate ..."
-n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break; done
-[ $n -ge 2 ] && echo "SLAM + Nav2 active after $((s)) s" || echo "WARNING: Nav2/SLAM not active after 90 s ($n of 2 managers): check $LOG"
+n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break
+  grep -qE "no reply within 60 s|Aborting bringup|STARTUP failed" $LOG && break; done   # lost reply: repair now
+if [ $n -ge 2 ]; then echo "SLAM + Nav2 active after $((s)) s"
+else   # START-UP CHECK (2026-12-22): never leave a run where SLAM/Nav2 are down (the rover would just sit)
+  echo "SLAM/Nav2 NOT active after $s s ($n of 2 managers): repairing the start-up (nav_ready.sh)"
+  if ! $HERE/nav_ready.sh $LOG 2>&1 | tee -a $HERE/logs/nav_ready.log | tail -1 | grep -q READY; then
+    echo "GAVE UP: SLAM/Nav2 never became active - stopping everything (nothing saved). Log: logs/nav_ready.log"
+    $HERE/explore_stop.sh --nosave; exit 1
+  fi
+  echo "SLAM + Nav2 active after the repair"
+fi
 if [ "${BAG:-0}" != 0 ]; then
   EXTRA=""; [ "$BAG" = 2 ] && EXTRA="/scan /plan /local_costmap/costmap /local_costmap/published_footprint"
   B=$HERE/logs/bag_$(date +%m%d_%H%M%S)
