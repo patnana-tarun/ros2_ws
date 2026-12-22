@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""COMMUNICATION QUALITY v2 (2026-12-22): per-second metrics, score Q and early warnings, computed from the
+receiver's black-box log (tf_blackbox_hops.log: one line per received /mesh message, written and flushed as
+it arrives). The SAME code is used live (comm_monitor.py, mission.sh), offline (merge_distance.py) and for
+the calibration of weights and thresholds (comm_calibrate.py), so the numbers always mean the same thing.
+
+Per second T (window = the last WINDOW_S = 6 s, as the receiver's rolling window):
+  map_gap_s      the gap the second is in: time since the last map arrival (a map arrived in this second:
+                 the completed gap). k = round(gap / 3 s) - 1 maps missed in a row (map freshness requirement).
+  map_age_s      time since the last map ARRIVAL (the relay-deployment backstop: > 7 s, rule unchanged).
+  map_lat_ms     median latency of the maps that arrived in the window (none: the last known value).
+  tf_pdr_ot      ON-TIME TF PDR %: TF messages SENT in the window (send time; lost ones placed by their
+                 sequence numbers between received ones and the sender's heartbeats) that ARRIVED by T.
+                 Late = lost (user's rule). Blank only while the sender is known to be off.
+  tf_lat_p95_ms  95th percentile of the latencies of the TF that arrived in the window; while no TF has
+                 arrived for > 1 s the time since the last arrival is a lower bound and is used instead.
+  tq             BATMAN link quality from the receiver's last report (batctl every 2 s; blank = no route).
+  source         ok | LINK (nothing arrives) | ROVER (heartbeats arrive but no new TF: the rover's own TF
+                 stopped, e.g. an EKF stall; not a link problem) | OFF (nothing arrives but the route is good:
+                 the rover stack is not running). Q and warnings only count 'ok' and 'LINK' seconds.
+Score: Q = sum w * S over the 4 criteria (S from 1 = good to 0 = bad, anchors in ANCHORS, weights in WEIGHTS).
+Warnings (WarningState, levels OK / WATCH / WARNING / DEPLOY): a condition must hold for several seconds in a
+row to raise a warning and be clear for CLEAR_S seconds to end it (no false alarms from one bad second);
+DEPLOY (map age > 7 s) is the existing relay-deployment backstop and fires at once. Values: comm_calibrate.py."""
+import bisect, collections, json, math, re, statistics
+
+WINDOW_S = 6.0
+MAP_PERIOD = 3.0
+K_VALUE = {0: 1.0, 1: 0.7, 2: 0.3}                  # k >= 3 -> 0 (map freshness requirement)
+CRITERIA = ('map_gap', 'map_lat', 'tf_pdr', 'tf_lat')
+
+# anchors: value scoring 1 (good) and 0 (bad); filled in by comm_calibrate.py, see docs/log/2026-12-22.md
+ANCHORS = {'map_lat': (300.0, 3000.0), 'tf_pdr': (99.0, 85.0), 'tf_lat': (100.0, 1000.0)}
+# weights (sum 1): 'subjective' = project requirements; the others from comm_calibrate.py
+WEIGHTS = {
+    'subjective': {'map_gap': 0.45, 'map_lat': 0.25, 'tf_lat': 0.20, 'tf_pdr': 0.10},
+    # from comm_calibrate.py, 135 segments of 60 s (18-22 Dec + 25 Oct), cross-checks only
+    'ahp': {'map_gap': 0.467, 'map_lat': 0.277, 'tf_pdr': 0.095, 'tf_lat': 0.160},
+    'critic': {'map_gap': 0.322, 'map_lat': 0.217, 'tf_pdr': 0.200, 'tf_lat': 0.262},
+    'entropy': {'map_gap': 0.167, 'map_lat': 0.218, 'tf_pdr': 0.188, 'tf_lat': 0.427},
+    'merec': {'map_gap': 0.399, 'map_lat': 0.163, 'tf_pdr': 0.188, 'tf_lat': 0.250},
+}
+FINAL = 'subjective'
+# early-warning thresholds (comm_calibrate.py); persistence in seconds
+THRESH = {
+    'q_watch': 0.90, 'tq_watch': 200,            # WATCH (early): either, for PERSIST_WATCH_S seconds
+    'q_warn': 0.70,                              # WARNING: Q below this, or 2+ hard limits, for PERSIST_S s
+    'tf_lat_p95_ms': 500.0, 'tf_pdr_ot': 80.0, 'map_lat_ms': 1000.0, 'tq_hard': 150,   # hard limits
+    'deploy_map_age_s': 7.0,                     # DEPLOY: the existing map-age backstop, at once
+}
+PERSIST_WATCH_S = 5
+PERSIST_S = 3
+CLEAR_S = 5
+
+RX = re.compile(r'\[MESH_RX\] (tf|map) seq=(\d+) sent_time=([\d.]+) recv_time=([\d.]+) latency_ms=([-\d.]+)')
+HB = re.compile(r'^\[([\d\-T:.]+)\] \[STATUS_RX\] stream=(tf|map) session_id=(\d+) last_sequence_sent=(\d+)')
+REP = re.compile(r'^\[([\d\-T:.]+)\] \[REPORT\] (\{.*\})')
+
+
+def _iso(s):
+    import datetime
+    return datetime.datetime.fromisoformat(s).timestamp()
+
+
+def lin(x, good, bad):
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return 0.0
+    return min(max((x - bad) / (good - bad), 0.0), 1.0)
+
+
+def k_of(gap):
+    return max(int(round(gap / MAP_PERIOD)) - 1, 0)
+
+
+def s_terms(r):
+    """S per criterion for one row (dict from Quality.row)."""
+    g = r.get('map_gap_s')
+    return {'map_gap': 1.0 if g is None else K_VALUE.get(k_of(g), 0.0),
+            'map_lat': lin(r.get('map_lat_ms'), *ANCHORS['map_lat']),
+            'tf_pdr': lin(r.get('tf_pdr_ot') if r.get('tf_pdr_ot') is not None else 0.0, *ANCHORS['tf_pdr']),
+            'tf_lat': lin(r.get('tf_lat_p95_ms'), *ANCHORS['tf_lat'])}
+
+
+def q_of(s, name=None):
+    w = WEIGHTS[name or FINAL]
+    return sum(w[c] * s[c] for c in CRITERIA)
+
+
+class Quality:
+    """Feed black-box log lines in order (feed), ask for the metrics of second T (row)."""
+
+    def __init__(self):
+        self.tf = collections.deque()        # (recv, seq, sent, lat_ms)
+        self.maps = collections.deque()      # (recv, seq, sent, lat_ms)
+        self.hb = collections.deque()        # (recv, seq) tf heartbeats
+        self.map_arrivals = []               # all map arrival times (for the gap)
+        self.tq = None
+        self.tq_t = None
+        self.tq_seen = False                 # the receiver reports TQ at all (explorer_mac set)
+        self.last_map_lat = None
+
+    def feed(self, line):
+        m = RX.search(line)
+        if m:
+            kind, seq, sent, recv, lat = m.group(1), int(m.group(2)), float(m.group(3)), float(m.group(4)), float(m.group(5))
+            if kind == 'tf' and self.tf and seq < self.tf[-1][1] - 100:
+                self.tf.clear()                       # relay restarted: sequence numbers start again
+                self.hb.clear()
+            (self.tf if kind == 'tf' else self.maps).append((recv, seq, sent, lat))
+            if kind == 'map':
+                self.map_arrivals.append(recv)
+            return recv
+        m = HB.search(line)
+        if m and m.group(2) == 'tf':
+            t = _iso(m.group(1))
+            if self.hb and int(m.group(4)) < self.hb[-1][1] - 100:
+                self.hb.clear()
+            self.hb.append((t, int(m.group(4))))
+            return t
+        m = REP.search(line)
+        if m:
+            try:
+                r = json.loads(m.group(2))
+            except ValueError:
+                return None
+            self.tq, self.tq_t = r.get('tq'), _iso(m.group(1))
+            self.tq_seen = self.tq_seen or self.tq is not None
+            return self.tq_t
+        return None
+
+    def _trim(self, T):
+        for d in (self.tf, self.maps, self.hb):
+            while d and d[0][0] < T - 30:
+                d.popleft()
+
+    def row(self, T):
+        self._trim(T)
+        lo = T - WINDOW_S
+        r = {'t': T}
+        # --- map gap / age / latency
+        i = bisect.bisect_right(self.map_arrivals, T)
+        if i:
+            last = self.map_arrivals[i - 1]
+            r['map_age_s'] = T - last
+            r['map_gap_s'] = (last - self.map_arrivals[i - 2]) if (T - last < 1.0 and i >= 2) else T - last
+        else:
+            r['map_age_s'] = r['map_gap_s'] = None
+        ml = [lat for rc, _, _, lat in self.maps if lo < rc <= T]
+        if ml:
+            self.last_map_lat = statistics.median(ml)
+        r['map_lat_ms'] = self.last_map_lat
+        # --- TF latency p95 (arrivals in the window) + stall lower bound
+        tl = sorted(lat for rc, _, _, lat in self.tf if lo < rc <= T)
+        p95 = tl[int(0.95 * (len(tl) - 1))] if tl else None
+        arrived = [rc for rc, _, _, _ in self.tf if rc <= T]
+        last_rx = arrived[-1] if arrived else None
+        if last_rx is not None and T - last_rx > 1.0:
+            p95 = max(p95 or 0.0, (T - last_rx) * 1000.0)
+        r['tf_lat_p95_ms'] = p95
+        r['tf_lat_med_ms'] = statistics.median(tl) if tl else None
+        # --- on-time TF PDR: anchors (seq, send time) from received messages and heartbeats known by T
+        anchors = {}
+        for rc, seq, sent, _ in self.tf:
+            if rc <= T:
+                anchors[seq] = sent
+        hbs = [(rc, s) for rc, s in self.hb if rc <= T]
+        for rc, s in hbs:
+            anchors.setdefault(s, rc)            # heartbeat: seq s was sent by its arrival time
+        r['source'] = 'ok'
+        if anchors:
+            keys = sorted(anchors)
+            sent_n = ontime = 0
+            got = {seq for rc, seq, _, _ in self.tf if rc <= T}
+            for a, b in zip(keys, keys[1:] + [None]):
+                ta = anchors[a]
+                if lo < ta <= T:
+                    sent_n += 1
+                    ontime += a in got
+                if b is None:
+                    break
+                tb = anchors[b]
+                for k in range(1, b - a):           # missing sequence numbers: send time interpolated
+                    tk = ta + (tb - ta) * k / (b - a)
+                    if lo < tk <= T:
+                        sent_n += 1
+            r['tf_sent_win'], r['tf_ontime_win'] = sent_n, ontime
+            r['tf_pdr_ot'] = 100.0 * ontime / sent_n if sent_n else None
+        else:
+            r['tf_sent_win'] = r['tf_ontime_win'] = 0
+            r['tf_pdr_ot'] = None
+        # --- where a silence comes from
+        tf_recent = last_rx is not None and T - last_rx <= 2.0
+        hb_recent = [s for rc, s in hbs if T - rc <= 2.0]
+        tq_ok = self.tq is not None and self.tq_t is not None and T - self.tq_t <= 5 and self.tq >= 200
+        if not tf_recent:
+            if hb_recent and hbs and len({s for rc, s in hbs if T - rc <= 4.0}) == 1:
+                r['source'] = 'ROVER'                  # heartbeats arrive, TF sequence not moving
+            elif tq_ok:
+                r['source'] = 'OFF'                    # good route, nothing sent: stack not running
+            else:
+                r['source'] = 'LINK'
+                if r['tf_pdr_ot'] is None or r['tf_sent_win'] == 0:
+                    r['tf_pdr_ot'] = 0.0               # the rover was sending; nothing came through
+        r['tq'] = self.tq if (self.tq_t is not None and T - self.tq_t <= 5) else None
+        r['tq_known'] = self.tq_seen
+        s = s_terms(r)
+        r.update({'s_' + c: s[c] for c in CRITERIA})
+        r['q'] = q_of(s) if r['source'] in ('ok', 'LINK') else None
+        return r
+
+
+HARD = ('TF_LAT', 'TF_PDR', 'MAP_LAT', 'TQ_LOW')
+TEXT = {'Q_WATCH': 'Q below %.2f' % THRESH['q_watch'], 'TQ_WATCH': 'TQ below %d' % THRESH['tq_watch'],
+        'Q_WARN': 'Q below %.2f' % THRESH['q_warn'],
+        'TF_LAT': 'TF latency p95 above %d ms' % THRESH['tf_lat_p95_ms'],
+        'TF_PDR': 'on-time TF PDR below %d %%' % THRESH['tf_pdr_ot'],
+        'MAP_LAT': 'map latency above %d ms' % THRESH['map_lat_ms'],
+        'TQ_LOW': 'TQ below %d (or no route)' % THRESH['tq_hard'],
+        'DEPLOY': 'map age above %.0f s: relay-deployment backstop' % THRESH['deploy_map_age_s'],
+        'ROVER': 'the rover publishes no TF (heartbeats arrive): rover-side stall, not the link',
+        'OFF': 'nothing sent, route good: rover stack not running'}
+
+
+class WarningState:
+    """Levels OK < WATCH < WARNING < DEPLOY (+ ROVER / OFF when the silence is not the link).
+    A condition must hold PERSIST_WATCH_S (WATCH ones) or PERSIST_S (the others) seconds in a row to become
+    active, and be clear CLEAR_S seconds in a row to end; DEPLOY (map age > 7 s) is active at once.
+    WATCH   = Q < q_watch or TQ < tq_watch (early, long lead)
+    WARNING = Q < q_warn, or 2 or more hard limits at the same time
+    DEPLOY  = map age > deploy_map_age_s (existing rule, unchanged)"""
+
+    def __init__(self):
+        self.count = collections.defaultdict(int)
+        self.clear = collections.defaultdict(int)
+        self.active = set()
+
+    @staticmethod
+    def conditions(r):
+        t = THRESH
+        if r['source'] in ('ROVER', 'OFF'):
+            return {r['source']: True}
+        q, tq, known = r.get('q'), r.get('tq'), r.get('tq_known', False)
+        return {
+            'Q_WATCH': q is not None and q < t['q_watch'],
+            'TQ_WATCH': known and (tq is None or tq < t['tq_watch']),
+            'Q_WARN': q is not None and q < t['q_warn'],
+            'TF_LAT': r.get('tf_lat_p95_ms') is not None and r['tf_lat_p95_ms'] > t['tf_lat_p95_ms'],
+            'TF_PDR': r.get('tf_pdr_ot') is not None and r['tf_pdr_ot'] < t['tf_pdr_ot'],
+            'MAP_LAT': r.get('map_lat_ms') is not None and r['map_lat_ms'] > t['map_lat_ms'],
+            'TQ_LOW': known and (tq is None or tq < t['tq_hard']),
+            'DEPLOY': r.get('map_age_s') is not None and r['map_age_s'] > t['deploy_map_age_s'],
+        }
+
+    def update(self, r):
+        """-> (level, raised, cleared) for one second."""
+        cond = self.conditions(r)
+        raised, cleared = [], []
+        for name in set(cond) | set(self.active):
+            if cond.get(name, False):
+                self.count[name] += 1
+                self.clear[name] = 0
+                need = {'DEPLOY': 1, 'ROVER': 2, 'OFF': 2, 'Q_WATCH': PERSIST_WATCH_S,
+                        'TQ_WATCH': PERSIST_WATCH_S}.get(name, PERSIST_S)
+                if name not in self.active and self.count[name] >= need:
+                    self.active.add(name)
+                    raised.append(name)
+            else:
+                self.count[name] = 0
+                if name in self.active:
+                    self.clear[name] += 1
+                    if self.clear[name] >= (1 if name in ('ROVER', 'OFF') else CLEAR_S):
+                        self.active.discard(name)
+                        cleared.append(name)
+        a = self.active
+        if 'DEPLOY' in a:
+            level = 'DEPLOY'
+        elif 'ROVER' in a or 'OFF' in a:
+            level = 'ROVER' if 'ROVER' in a else 'OFF'
+        elif 'Q_WARN' in a or len(a & set(HARD)) >= 2:
+            level = 'WARNING'
+        elif a:
+            level = 'WATCH'
+        else:
+            level = 'OK'
+        return level, raised, cleared
+
+
+def replay(log_path, t0, t1, step=1.0, times=None):
+    """Rows for every second in [t0, t1] (or at the given sorted times) from a black-box log: the offline
+    result is the live computation, fed the same lines in the same order."""
+    times = list(times) if times is not None else [t0 + i * step for i in range(int((t1 - t0) / step) + 1)]
+    q, rows, i = Quality(), [], 0
+    with open(log_path, errors='replace') as fh:
+        for line in fh:
+            if i >= len(times):
+                break
+            if 'BLACK BOX LOG OPENED' in line:     # receiver restarted: start from nothing
+                q = Quality()
+            t = q.feed(line)
+            if t is None or t < times[0] - 120:
+                continue
+            while i < len(times) and t > times[i]:
+                rows.append(q.row(times[i]))
+                i += 1
+    while i < len(times):
+        rows.append(q.row(times[i]))
+        i += 1
+    return rows
