@@ -26,7 +26,7 @@ start)
   shift; LAP="0,0"; FORCE=0; VAR=one; BG=0
   while [ -n "$1" ]; do case "$1" in --laptop-at) LAP=$2; shift;; --force) FORCE=1;; --st) VAR=st;; --mt) VAR=mt;; --one) VAR=one;; --bg) BG=1;; esac; shift; done
   ping -c1 -W2 192.168.123.2 >/dev/null || { echo "Pi 192.168.123.2 not reachable over the mesh"; exit 1; }
-  ssh -o ConnectTimeout=8 $PI 'pgrep -f lib/slam_toolbox/ >/dev/null' || { echo "SLAM is not running on the Pi: ssh -t $PI ~/rover_tests/mesh_drive.sh"; exit 1; }
+  ssh -o ConnectTimeout=8 $PI 'pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null' || { echo "SLAM is not running on the Pi: ssh -t $PI ~/rover_tests/mesh_drive.sh"; exit 1; }
   OFF=$(ssh $PI "chronyc tracking | awk '/System time/ {print (\$6==\"slow\" ? -\$4 : \$4)}'")
   echo "Pi clock offset: ${OFF:-?} s"
   python3 -c "import sys; sys.exit(0 if abs(float('${OFF:-9}')) < 0.005 else 1)" 2>/dev/null || {
@@ -47,7 +47,7 @@ start)
   done
   if [ $ok = 0 ]; then
     echo "FAILED: the receiver never started recording -> everything stopped, nothing recorded"
-    ssh $PI 'pkill -TERM -f "python3 distance_logger.py"' < /dev/null; $HERE/laptop_mesh.sh stop >/dev/null; exit 1
+    ssh $PI 'pkill -TERM -f "^python3 distance_logger.py"' < /dev/null; $HERE/laptop_mesh.sh stop >/dev/null; exit 1
   fi
   echo "receiver ($VAR): recording confirmed ($(grep "=== START" $RXLOG | tail -1 | grep -o "scenario [0-9]* run [0-9]*"))"
   echo "$STAMP $(date +%s.%N) $(date +%T)" > $STATE
@@ -63,8 +63,8 @@ stop)
   T1=$(date +%s.%N)
   timeout 6 $HERE/laptop_mesh.sh cmd stop >/dev/null 2>&1 && sleep 2   # end the run cleanly if it arrives within 6 s
   $HERE/laptop_mesh.sh stop                                    # ALWAYS stop the receiver: nothing keeps recording
-  pkill -f "tail -n 2 -F rover_tests/logs/distance_$STAMP.csv" 2>/dev/null   # live view's ssh to the Pi
-  ssh $PI 'pkill -TERM -f "python3 distance_logger.py"; sleep 1; tail -1 ~/rover_tests/logs/distance_logger.log'
+  pkill -f "^ssh .*tail -n [+0-9]* -F rover_tests/logs/distance_$STAMP.csv" 2>/dev/null   # live view's ssh to the Pi
+  ssh $PI 'pkill -TERM -f "^python3 distance_logger.py"; sleep 1; tail -1 ~/rover_tests/logs/distance_logger.log'
   scp -q $PI:rover_tests/logs/distance_$STAMP.csv $OUT/ || echo "WARNING: could not copy the distance CSV from the Pi"
   rm -f $STATE
   python3 $HERE/merge_distance.py $OUT/mesh_runs_hops.csv $OUT/distance_$STAMP.csv $T0 $T1 $OUT/merged_$STAMP.csv $OUT/tf_blackbox_hops.log

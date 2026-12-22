@@ -49,7 +49,7 @@ child = {'p': None}
 
 def follow_distance():
     try:
-        p = subprocess.Popen(['ssh', '-o', 'ConnectTimeout=8', PI, 'tail -n 2 -F ' + PI_CSV], stdout=subprocess.PIPE,
+        p = subprocess.Popen(['ssh', '-o', 'ConnectTimeout=8', PI, 'tail -n +1 -F ' + PI_CSV], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
         child['p'] = p
     except OSError:
@@ -116,7 +116,9 @@ try:
         r = q.row(now)
         level, raised, cleared = ws.update(r)
         if n < 8:                            # start-up grace: the stream is still starting, no messages
-            raised, cleared, level_prev = [], [], level
+            raised, cleared, level_prev = [], [], 'OK'
+        elif n == 8:                         # grace over: announce what is still active
+            raised = sorted(set(raised) | ws.active)
         for name in raised:
             note('%s>>> %s started: %s%s' % (COLOR.get('WARNING' if name in ('Q_WARN',) + cq.HARD else
                  'DEPLOY' if name == 'DEPLOY' else 'ROVER' if name in ('ROVER', 'OFF') else 'WATCH'),

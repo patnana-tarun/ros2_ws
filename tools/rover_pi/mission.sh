@@ -55,7 +55,7 @@ start)
   fi
   # ---- 3 wait for SLAM + relay, then record
   for i in $(seq 1 45); do
-    ssh $PI 'pgrep -f lib/slam_toolbox/ >/dev/null && pgrep -f lib/mesh_nodes/explorer_relay >/dev/null' < /dev/null && break; sleep 2
+    ssh $PI 'pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null && pgrep -f "^/usr/bin/python3 .*lib/mesh_nodes/explorer_relay" >/dev/null' < /dev/null && break; sleep 2
   done
   $HERE/mesh_collect.sh start --bg --laptop-at $LAP $FORCE || { echo "recording did not start: stopping the rover"; timeout 30 python3 $HERE/rover_teleop.py stop mission_fail_$(date +%m%d_%H%M%S); exit 1; }
   read STAMP _ < $STATE
@@ -71,7 +71,7 @@ start)
   # ---- end watcher: the exploration timer fired, or SLAM is gone -> end the monitor (SIGINT = clean end)
   ( sleep 20
     while [ -f $STATE ]; do
-      ssh -o ConnectTimeout=5 $PI "{ [ $STILL = 0 ] && [ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q firing ~/rover_tests/logs/explore_timer.log; } || ! pgrep -f lib/slam_toolbox/ >/dev/null" < /dev/null \
+      ssh -o ConnectTimeout=5 $PI "{ [ $STILL = 0 ] && [ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q firing ~/rover_tests/logs/explore_timer.log; } || ! pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null" < /dev/null \
         && { echo "$(date +%T)  exploration ended on the rover (timer / stack stopped)" | tee -a $EV; touch $OUT/logs/mission.ended
              pkill -INT -f "comm_monitor.py $OUT/tf_blackbox_hops.log"; break; }
       sleep 5

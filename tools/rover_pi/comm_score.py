@@ -54,7 +54,8 @@ def terms(tf_lat, tf_pdr, map_lat, s_gap):
 
 
 def q(s, name='final'):
-    return sum(w * v for w, v in zip(WEIGHTS[name], s))
+    w = WEIGHTS[name]                        # normalized: CRITIC / Entropy were rounded to a sum of 1.001
+    return sum(a * v for a, v in zip(w, s)) / sum(w)
 
 
 def row_terms(tf_lat, tf_pdr, map_lat, gap):

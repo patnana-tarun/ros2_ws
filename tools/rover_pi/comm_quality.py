@@ -103,7 +103,7 @@ def run_terms(rows, arrivals):
 
 def q_of(s, name=None):
     w = WEIGHTS[name or FINAL]
-    return sum(w[c] * s[c] for c in CRITERIA)
+    return sum(w[c] * s[c] for c in CRITERIA) / sum(w[c] for c in CRITERIA)
 
 
 class Quality:
