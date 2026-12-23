@@ -117,6 +117,7 @@ class Quality:
         self.tq = None
         self.tq_t = None
         self.tq_seen = False                 # the receiver reports TQ at all (explorer_mac set)
+        self.tq_from_report = True           # False: TQ is set from outside (live monitor: local batctl)
         self.last_map_lat = None
 
     def feed(self, line):
@@ -143,8 +144,9 @@ class Quality:
                 r = json.loads(m.group(2))
             except ValueError:
                 return None
-            self.tq, self.tq_t = r.get('tq'), _iso(m.group(1))
-            self.tq_seen = self.tq_seen or self.tq is not None
+            if self.tq_from_report:
+                self.tq, self.tq_t = r.get('tq'), _iso(m.group(1))
+                self.tq_seen = self.tq_seen or self.tq is not None
             return self.tq_t
         return None
 

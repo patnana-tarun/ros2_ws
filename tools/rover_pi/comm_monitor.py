@@ -108,11 +108,11 @@ try:
                 break
             time.sleep(0.05)
             continue
-        next_t += 1.0
+        next_t = next_t + 1.0 if now - next_t < 1.0 else now + 1.0   # behind (slow loop): skip, no double lines
         if n % 2 == 0:                       # TQ every 2 s (BATMAN updates it about every 1-2 s)
             tq = local_tq()
-            if tq != 'unknown':
-                q.tq, q.tq_t, q.tq_seen = tq, now, True
+            if tq != 'unknown':              # local table wins: the receiver's REPORT TQ (often null) flipped it
+                q.tq, q.tq_t, q.tq_seen, q.tq_from_report = tq, now, True, False
         r = q.row(now)
         level, raised, cleared = ws.update(r)
         grace = n < 8                        # start-up grace: the stream is still starting, no messages
