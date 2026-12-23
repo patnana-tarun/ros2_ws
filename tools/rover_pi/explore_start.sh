@@ -78,6 +78,12 @@ else   # START-UP CHECK (2026-12-22): never leave a run where SLAM/Nav2 are down
   fi
   echo "SLAM + Nav2 active after the repair"
 fi
+# START-UP TURN (2026-12-23): explorer paused, one Nav2 spin in place, explorer released -> SLAM gets a scan
+# every 0.2 rad, so the first frontier is never a ring centred on the still rover. START_TURN=0 skips it.
+if [ "${START_TURN:-360}" != 0 ]; then
+  echo "start-up turn: ${START_TURN:-360} deg in place (the rover TURNS now)"
+  timeout 90 python3 -u $HERE/start_turn.py ${START_TURN:-360} 2>&1 | grep "start_turn:" | tee -a $HERE/logs/start_turn.log
+fi
 if [ "${BAG:-0}" != 0 ]; then
   EXTRA=""; [ "$BAG" = 2 ] && EXTRA="/scan /plan /local_costmap/costmap /local_costmap/published_footprint"
   B=$HERE/logs/bag_$(date +%m%d_%H%M%S)
