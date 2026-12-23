@@ -15,6 +15,7 @@ On-time PDR columns (2026-12-22, ontime_pdr.py): late = lost for its window; add
 import bisect, csv, json, math, os, re, statistics, sys
 import comm_score as cs
 import ontime_pdr
+import comm_quality as cq
 
 metrics, dist, t0, t1, out = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
 raw = sys.argv[6] if len(sys.argv) > 6 else ''
@@ -73,6 +74,23 @@ extra = ['map_gap_s'] if raw else []
 # ON-TIME PDR (ontime_pdr.py, 2026-12-22): a message counts only if it arrived inside its window
 if raw.endswith('.log') and ontime_pdr.add_columns(rows, raw):
     extra += ontime_pdr.COLS
+# QUALITY v2 (comm_quality.py, 2026-12-22): the values the live monitor shows, second by second
+V2 = ['v2_source', 'v2_map_age_s', 'v2_map_lat_ms', 'v2_tf_pdr_ot', 'v2_tf_lat_p95_ms'] + \
+     ['v2_s_' + c for c in cq.CRITERIA] + ['v2_q_' + n for n in cq.WEIGHTS] + ['v2_level']
+v2rows = []
+if raw.endswith('.log') and rows:
+    v2rows = cq.replay(raw, 0, 0, times=[float(x['timestamp']) for x in rows])
+    wst = cq.WarningState()
+    for x, r in zip(rows, v2rows):
+        x['v2_source'] = r['source']
+        for a, b in (('map_age_s', '%.2f'), ('map_lat_ms', '%.1f'), ('tf_pdr_ot', '%.2f'), ('tf_lat_p95_ms', '%.1f')):
+            x['v2_' + a] = b % r[a] if r[a] is not None else ''
+        for c in cq.CRITERIA:
+            x['v2_s_' + c] = '%.3f' % r['s_' + c]
+        for n in cq.WEIGHTS:
+            x['v2_q_' + n] = '%.3f' % cq.q_of({c: r['s_' + c] for c in cq.CRITERIA}, n) if r['q'] is not None else ''
+        x['v2_level'] = wst.update(r)[0]
+    extra += V2
 # COMM QUALITY per row (comm_score.py): S terms + Q for every weight set, S_gap from the row's
 # map_gap_s (above); a row with no map latency in its window keeps the last known one.
 last_ml = math.nan
@@ -110,6 +128,17 @@ if rows:
         maps = [float(x['timestamp']) for x in rows if x.get('map_active') == '1']
     sc = cs.run_scores(rows, maps, t0, min(t1, float(rows[-1]['timestamp'])))
     txt = cs.report(sc)
+    if v2rows:     # QUALITY v2 of the whole recording: mean S over the seconds with the sender running
+        ok = [r for r in v2rows if r['source'] in ('ok', 'LINK')]
+        S2 = cq.run_terms(v2rows, cq.replay.arrivals)
+        if S2:
+            sc['v2'] = dict(S=S2, Q={n: cq.q_of(S2, n) for n in cq.WEIGHTS}, seconds=len(ok),
+                            levels={lv: sum(1 for x in rows if x['v2_level'] == lv) for lv in
+                                    ('OK', 'WATCH', 'WARNING', 'DEPLOY', 'ROVER', 'OFF')})
+            txt += ('\nQUALITY v2 (map gap, map latency, on-time TF PDR, TF latency p95; %d s with the sender running):' % len(ok) +
+                    '\n  S ' + '  '.join('%s %.2f' % (c, S2[c]) for c in cq.CRITERIA) +
+                    '\n  Q ' + '  '.join('%s %.3f' % (n.upper() if n == cq.FINAL else n, v) for n, v in sc['v2']['Q'].items()) +
+                    '\n  seconds per level: ' + '  '.join('%s %d' % kv for kv in sc['v2']['levels'].items()))
     if 'tf_pdr_ontime_percent' in extra:     # the same score with the on-time TF PDR (not the main score yet)
         sc_ot = cs.run_scores([dict(x, tf_pdr_percent=x['tf_pdr_ontime_percent']) for x in rows], maps, t0,
                               min(t1, float(rows[-1]['timestamp'])))
@@ -123,7 +152,8 @@ if rows:
         fh.write(txt + '\n' + json.dumps(sc, indent=1) + '\n')
     summ = os.path.join(os.path.dirname(os.path.abspath(out)), 'comm_scores.csv')
     head = ['recording', 'start', 'duration_s', 'rows', 'tf_lat_med_ms', 'tf_pdr_mean', 'map_lat_med_ms',
-            'maps', 'k_max'] + ['s_' + c for c in cs.CRITERIA] + ['q_' + n for n in cs.WEIGHTS]
+            'maps', 'k_max'] + ['s_' + c for c in cs.CRITERIA] + ['q_' + n for n in cs.WEIGHTS] + \
+           ['v2_q_' + n for n in cq.WEIGHTS] + ['v2_warning_s', 'v2_deploy_s']
     old = []
     if os.path.exists(summ):          # a re-merge replaces the recording's row
         with open(summ) as fh:
@@ -135,5 +165,7 @@ if rows:
         w.writerow([os.path.basename(out), rows[0].get('datetime', ''), '%.0f' % (t1 - t0), len(rows)]
                    + ['%.1f' % sc[k] for k in ('tf_lat_med_ms', 'tf_pdr_mean', 'map_lat_med_ms')]
                    + [sc['maps'], sc['k_max']] + ['%.3f' % sc['S'][c] for c in cs.CRITERIA]
-                   + ['%.3f' % sc['Q'][n] for n in cs.WEIGHTS])
+                   + ['%.3f' % sc['Q'][n] for n in cs.WEIGHTS]
+                   + (['%.3f' % sc['v2']['Q'][n] for n in cq.WEIGHTS]
+                      + [sc['v2']['levels']['WARNING'], sc['v2']['levels']['DEPLOY']] if 'v2' in sc else []))
     print('score -> %s_score.txt, %s' % (os.path.splitext(out)[0], summ))

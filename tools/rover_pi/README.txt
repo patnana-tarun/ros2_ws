@@ -74,6 +74,10 @@ MAPPING (SLAM on the Pi, no mesh needed):
               Live view: Q with all six weight sets (Qfin = FINAL 0.25/0.15/0.20/0.40) + k (maps missed) every second.
               Merged CSV: s_* terms + q_final, q_subjective, q_ahp, q_merec, q_critic, q_entropy per row;
               whole recording -> merged_<stamp>_score.txt + one row in comm_scores.csv
+              QUALITY v2 (comm_quality.py, same weights): map gap, map latency, ON-TIME TF PDR (late = lost),
+              TF latency p95. Live view: level OK/WATCH/WARNING/DEPLOY (+ ROVER/OFF) + Q2 + TFp95 + TFot% and a
+              message when a warning starts/ends (printing only, nothing sent to the rover). Merged CSV: v2_*
+              columns + v2_level; score.txt: QUALITY v2 block + seconds per level.
    RViz:      ./mesh_view.sh  (map + TF from the MESH DATA only; plain rviz2 on raw topics stalls the EKF)   receiver: laptop_mesh.sh status|stop
  ./system_check.sh [soak_s] [--no-drop]   ONE-COMMAND CHECK of everything, power OFF, rover STILL:
                    preflight -> mapping.launch.py (robot+EKF+X2+SLAM) -> nodes/rates/TF/map -> REAL ESP32
