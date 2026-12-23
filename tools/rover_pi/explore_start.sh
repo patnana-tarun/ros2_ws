@@ -65,6 +65,9 @@ if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh
   # planned path + frontiers for the laptop RViz (viz_relay.py: sends only while RViz subscribes)
   setsid nohup python3 -u $HERE/viz_relay.py > $HERE/logs/viz_relay.log 2>&1 < /dev/null &
   echo $! > $HERE/logs/viz_relay.pid
+  # relay-deployment HOLD (deploy_hold.py): the laptop's DEPLOY procedure / a lost link pause the explorer
+  setsid nohup python3 -u $HERE/deploy_hold.py >> $HERE/logs/deploy_hold.log 2>&1 < /dev/null &
+  echo $! > $HERE/logs/deploy_hold.pid
 fi
 echo "ESP32 ready; waiting for SLAM + Nav2 to activate ..."
 n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break

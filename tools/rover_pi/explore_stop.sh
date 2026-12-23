@@ -31,6 +31,8 @@ pkill -TERM -f "^python3 distance_logger.py" 2>/dev/null      # if a mesh data c
 pkill -TERM -f "^python3 -u [^ ]*/start_move\.py" 2>/dev/null   # a start-up move still going (stop during start-up)
 [ -f $HERE/logs/relay.pgid ] && kill -TERM -- -$(cat $HERE/logs/relay.pgid) 2>/dev/null
 [ -f $HERE/logs/viz_relay.pid ] && kill -TERM $(cat $HERE/logs/viz_relay.pid) 2>/dev/null && rm -f $HERE/logs/viz_relay.pid
+[ -f $HERE/logs/deploy_hold.pid ] && kill -TERM $(cat $HERE/logs/deploy_hold.pid) 2>/dev/null; rm -f $HERE/logs/deploy_hold.pid
+pkill -TERM -f "^python3 -u [^ ]*/deploy_hold\.py" 2>/dev/null
 [ -f $HERE/logs/explore.pgid ] && kill -TERM -- -$(cat $HERE/logs/explore.pgid) 2>/dev/null
 for i in $(seq 1 30); do pgrep -f "$NODES" >/dev/null || break; sleep 0.5; done
 pgrep -f "$NODES" >/dev/null && { echo "(still alive -> SIGKILL)"; pkill -KILL -f "$NODES"; }

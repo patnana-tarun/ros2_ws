@@ -80,11 +80,19 @@ MAPPING (SLAM on the Pi, no mesh needed):
    RViz:      ./mesh_view.sh  (map + TF from the MESH DATA only; plain rviz2 on raw topics stalls the EKF)   receiver: laptop_mesh.sh status|stop
    MISSION (2026-12-22, ONE command = exploration + communication; mesh up on both first):
      ~/ros2_ws/tools/rover_pi/mission.sh start [MIN] [--laptop-at X,Y] [--view]
-         checks (mesh, Pi clock < 5 ms, rover IDLE) -> explore MIN min (rover still ~15 s, then MOVES) ->
-         recording (receiver + Pi distance log) -> [--view: mesh-only RViz] -> LIVE COMMUNICATION MONITOR here:
-         1 line/s + messages WATCH (early) -> WARNING -> DEPLOY (map age > 7 s, relay backstop, unchanged)
+         checks (mesh, Pi clock < 5 ms, rover IDLE) -> recording (receiver + Pi distance log) -> [--view:
+         mesh-only RViz, waits until it is up] -> explore MIN min (start-up ~45 s, 0.6 m straight move, explore)
+         -> LIVE COMMUNICATION MONITOR here: 1 line/s + messages WATCH (early) -> WARNING -> DEPLOY (map age > 7 s)
          ends by itself when the explore timer stops the rover; Ctrl+C (or mission.sh stop) = stop rover now
          -> merged_<stamp>.csv/.xlsx/_score.txt (+ v2 columns, QUALITY v2 score) + mission_<stamp>_events.log
+         -> "ALL STOPPED: nothing left running on the laptop or the Pi" (or the list of what still runs)
+     DEPLOY PROCEDURE (2026-12-23, deploy_manager.py in the monitor + deploy_hold.py on the Pi):
+         DEPLOY -> ">>> HOLD": the rover stops (explorer paused), 10 s of measuring ("HOLD  Ns" on the 1 s line)
+         -> level OK/WATCH: "<<< RESUME", exploration continues
+         -> worse: "!!! DEPLOY RELAY NOW": carry node1 (Pi Zero, 192.168.123.3) to the rover, power it on;
+            rover waits ("WAIT RELAY"); node1 answers ping + level OK/WATCH for 3 s -> "<<< RESUME"
+         Lost link: no laptop message for 7 s -> the rover holds BY ITSELF; ends 3 s after messages return.
+         Hold time counts in the MIN minutes. Pi log: ~/rover_tests/logs/deploy_hold.log
      mission.sh start --still   same, but SLAM mapping only and the rover stays still (communication test)
      RViz (mesh_view.sh / --view) also shows Nav2's PLANNED PATH (blue) + TAD FRONTIERS (green = chosen,
          orange = candidates, grey = outside the DFS window) + chosen goal arrow, via viz_relay.py on the Pi

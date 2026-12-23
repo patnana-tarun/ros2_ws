@@ -5,10 +5,12 @@ WATCH through WARNING to DEPLOY (the relay-deployment backstop, map age > 7 s). 
 log (no ROS, no extra traffic over the mesh); all values from comm_quality.py (same code as the merge and the
 calibration). Distances: newest row of the Pi's distance logger (ssh tail, ~100 bytes/s), if given.
 Usage: comm_monitor.py BLACKBOX_LOG [PI_DISTANCE_CSV] [STATE_FILE] [EVENTS_LOG]
-Ends with Ctrl+C, or by itself when STATE_FILE disappears (the recording was stopped)."""
+Ends with Ctrl+C, or by itself when STATE_FILE disappears (the recording was stopped).
+DEPLOY -> rover HOLD 10 s -> resume, or "DEPLOY RELAY NOW" and wait for node1 (deploy_manager.py, 2026-12-23)."""
 import os, re, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import comm_quality as cq
+from deploy_manager import DeployManager
 
 BB = sys.argv[1]
 PI_CSV = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] != '-' else ''
@@ -97,6 +99,9 @@ print('thresholds: WATCH Q<%.2f or TQ<%d (%d s) | WARNING Q<%.2f or 2+ of: TF p9
       cq.THRESH['q_warn'], cq.THRESH['tf_lat_p95_ms'], cq.THRESH['tf_pdr_ot'], cq.THRESH['map_lat_ms'],
       cq.THRESH['tq_hard'], cq.PERSIST_S, cq.CLEAR_S), flush=True)
 n, level_prev, next_t = 0, 'OK', time.time() + 1.0
+dm = DeployManager()                         # HOLD / relay procedure on DEPLOY (sends /rover/hold_cmd)
+print('deploy procedure: %s' % ('ON - DEPLOY -> rover holds 10 s -> resume, or DEPLOY RELAY NOW' if dm.ok
+      else 'OFF (no ROS)'), flush=True)
 try:
     while True:
         line = fh.readline()
@@ -131,18 +136,22 @@ try:
         if not grace and level != level_prev:
             note('%s=== LEVEL %s -> %s%s' % (COLOR.get(level, ''), level_prev, level, RESET))
             level_prev = level
+        msgs, tag = dm.update('OK' if grace else level, r, now, n)
+        for col, msg in msgs:
+            note('%s%s%s' % (COLOR.get(col, ''), msg, RESET))
         if n % 20 == 0:
             print(HDR, flush=True)
         n += 1
         d = dist['row'] or {}
         k = cq.k_of(r['map_gap_s']) if r['map_gap_s'] is not None else None
-        print('%-8s %s%-8s%s %5s | %6s %6s %3s %7s | %6s %7s | %4s | %6s %6s' % (
+        print('%-8s %s%-8s%s %5s | %6s %6s %3s %7s | %6s %7s | %4s | %6s %6s%s' % (
             time.strftime('%H:%M:%S'), COLOR.get(level, ''), level, RESET, fmt(r['q'], '%.2f'),
             fmt(r['map_age_s'], '%.1f'), fmt(r['map_gap_s'], '%.1f'), fmt(k, '%d'), fmt(r['map_lat_ms'], '%.0f'),
             fmt(r['tf_pdr_ot'], '%.1f'), fmt(r['tf_lat_p95_ms'], '%.0f'), fmt(r['tq'], '%d'),
-            d.get('odom_dist_m', '-')[:6], d.get('path_m', '-')[:6]), flush=True)
+            d.get('odom_dist_m', '-')[:6], d.get('path_m', '-')[:6], '  ' + tag if tag else ''), flush=True)
 except KeyboardInterrupt:
     print()
 finally:
+    dm.close()
     if child['p'] is not None:
         child['p'].terminate()

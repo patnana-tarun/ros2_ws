@@ -36,7 +36,7 @@ close_view() {   # the mesh RViz + its laptop robot_state_publisher (mesh_view.s
 leftovers() {    # everything a mission may start, laptop + Pi; prints what is still running
   pgrep -af "__node:=rviz_mesh|__node:=base_robot_state_publisher|comm_monitor.py|__node:=tf_rolling_metrics_node|^ssh .*tail -n [+0-9]* -F rover_tests" | grep -v pgrep
   # anchored patterns: an unanchored one would match this ssh command's own shell on the Pi
-  $SSH $PI 'pgrep -af "^python3 (-u )?[^ ]*(distance_logger|viz_relay|start_move)\.py|^/usr/bin/python3 [^ ]*/(explorer_bringup|explorer_exploration|mesh_nodes)/|^/opt/ros/jazzy/lib/(slam_toolbox|rclcpp_components|robot_localization|robot_state_publisher)/"' < /dev/null
+  $SSH $PI 'pgrep -af "^python3 (-u )?[^ ]*(distance_logger|viz_relay|start_move|deploy_hold)\.py|^/usr/bin/python3 [^ ]*/(explorer_bringup|explorer_exploration|mesh_nodes)/|^/opt/ros/jazzy/lib/(slam_toolbox|rclcpp_components|robot_localization|robot_state_publisher)/"' < /dev/null
 }
 
 case "$1" in
