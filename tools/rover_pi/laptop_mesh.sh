@@ -54,8 +54,6 @@ status)
 stop)
   [ -f $OUT/logs/receiver.pgid ] && kill -TERM -- -$(cat $OUT/logs/receiver.pgid) 2>/dev/null
   sleep 2; pkill -f "__node:=tf_rolling_metrics_node|lib/mesh_nodes/raw_mesh_event_logger" 2>/dev/null
-  for i in $(seq 1 20); do rx_up || break; sleep 0.5; done           # wait until it is really gone
-  rx_up && { pkill -KILL -f "__node:=tf_rolling_metrics_node|lib/mesh_nodes/raw_mesh_event_logger" 2>/dev/null; sleep 1; }
   rm -f $OUT/logs/receiver.pgid; echo "receiver stopped (mesh itself: sudo ~/demo_com/stop-mesh.sh)" ;;
 *) sed -n 2,10p "$0" ;;
 esac

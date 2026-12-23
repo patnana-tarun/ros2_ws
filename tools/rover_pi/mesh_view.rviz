@@ -244,66 +244,6 @@ Visualization Manager:
     Update Interval: 0
     Value: true
     Visual Enabled: true
-  - Alpha: 1
-    Buffer Length: 1
-    Class: rviz_default_plugins/Path
-    Color: 0; 170; 255
-    Enabled: true
-    Head Diameter: 0.3
-    Head Length: 0.2
-    Length: 0.3
-    Line Style: Billboards
-    Line Width: 0.04
-    Name: Planned path (mesh)
-    Offset:
-      X: 0
-      Y: 0
-      Z: 0.02
-    Pose Color: 255; 85; 255
-    Pose Style: None
-    Radius: 0.03
-    Shaft Diameter: 0.1
-    Shaft Length: 0.1
-    Topic:
-      Depth: 1
-      Durability Policy: Volatile
-      Filter size: 10
-      History Policy: Keep Last
-      Reliability Policy: Best Effort
-      Value: /mesh/viz/plan
-    Value: true
-  - Class: rviz_default_plugins/MarkerArray
-    Enabled: true
-    Name: Frontiers (mesh)
-    Namespaces:
-      frontiers: true
-    Topic:
-      Depth: 1
-      Durability Policy: Volatile
-      History Policy: Keep Last
-      Reliability Policy: Best Effort
-      Value: /mesh/viz/frontiers
-    Value: true
-  - Alpha: 1
-    Axes Length: 1
-    Axes Radius: 0.1
-    Class: rviz_default_plugins/Pose
-    Color: 0; 255; 0
-    Enabled: true
-    Head Length: 0.15
-    Head Radius: 0.12
-    Name: Chosen goal (mesh)
-    Shaft Length: 0.35
-    Shaft Radius: 0.05
-    Shape: Arrow
-    Topic:
-      Depth: 1
-      Durability Policy: Volatile
-      Filter size: 10
-      History Policy: Keep Last
-      Reliability Policy: Best Effort
-      Value: /mesh/viz/goal
-    Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48

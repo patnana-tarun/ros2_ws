@@ -19,8 +19,7 @@ x = os.path.expanduser('~/ros2_ws/src/explorer_description/urdf/explorer.urdf.xa
 urdf = subprocess.run(['xacro', x, 'imu_up:=true', 'real_lidar:=true'], capture_output=True, text=True, check=True).stdout
 yaml.safe_dump({'base_robot_state_publisher': {'ros__parameters': {'robot_description': urdf}}}, open(sys.argv[1], 'w'))
 PY
-# the binary itself (not `ros2 run`, whose child survived the cleanup: 3 stale copies found 2026-12-23)
-$(ros2 pkg prefix robot_state_publisher)/lib/robot_state_publisher/robot_state_publisher --ros-args -r __node:=base_robot_state_publisher \
+ros2 run robot_state_publisher robot_state_publisher --ros-args -r __node:=base_robot_state_publisher \
   --params-file $P -r /tf:=/base/rsp_tf -r /tf_static:=/base/tf_static -r /joint_states:=/base/joint_states \
   -r /robot_description:=/base/robot_description > /tmp/mesh_view_rsp.log 2>&1 &
 RSP=$!
@@ -30,5 +29,4 @@ cleanup() {
   [ $STARTED_RX = 1 ] && [ ! -f ~/ros2_ws/data/mesh_results_pi_to_laptop/logs/collect.state ] && $HERE/laptop_mesh.sh stop >/dev/null
 }
 trap cleanup EXIT
-trap 'exit 0' INT TERM HUP
 rviz2 -d $HERE/mesh_view.rviz --ros-args -r __node:=rviz_mesh -r /tf:=/base/tf -r /tf_static:=/base/tf_static
