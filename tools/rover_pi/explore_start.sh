@@ -62,6 +62,9 @@ rm -f $HERE/logs/relay.pgid
 if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh_nodes copy, unchanged)
   setsid nohup ros2 launch mesh_nodes explorer_relay.launch.py > $HERE/logs/relay.log 2>&1 < /dev/null &
   echo $! > $HERE/logs/relay.pgid
+  # planned path + frontiers for the laptop RViz (viz_relay.py: sends only while RViz subscribes)
+  setsid nohup python3 -u $HERE/viz_relay.py > $HERE/logs/viz_relay.log 2>&1 < /dev/null &
+  echo $! > $HERE/logs/viz_relay.pid
 fi
 echo "ESP32 ready; waiting for SLAM + Nav2 to activate ..."
 n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break

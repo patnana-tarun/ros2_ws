@@ -83,6 +83,9 @@ MAPPING (SLAM on the Pi, no mesh needed):
          ends by itself when the explore timer stops the rover; Ctrl+C (or mission.sh stop) = stop rover now
          -> merged_<stamp>.csv/.xlsx/_score.txt (+ v2 columns, QUALITY v2 score) + mission_<stamp>_events.log
      mission.sh start --still   same, but SLAM mapping only and the rover stays still (communication test)
+     RViz (mesh_view.sh / --view) also shows Nav2's PLANNED PATH (blue) + TAD FRONTIERS (green = chosen,
+         orange = candidates, grey = outside the DFS window) + chosen goal arrow, via viz_relay.py on the Pi
+         (/mesh/viz/plan <= 60 poses 1/s, /mesh/viz/frontiers 1/2 s, /mesh/viz/goal; sent ONLY while RViz is open)
      QUALITY v2 (comm_quality.py; calibration: comm_calibrate.py -> docs/comm_quality_v2_calibration.md):
          Q = 0.45 S(map gap) + 0.25 S(map latency) + 0.10 S(on-time TF PDR) + 0.20 S(TF latency p95)
          WATCH Q < 0.90 or TQ < 200 for 5 s | WARNING Q < 0.70, or 2+ of TF p95 > 500 ms, on-time TF PDR < 80 %,
