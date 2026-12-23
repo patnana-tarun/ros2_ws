@@ -54,9 +54,19 @@ start)
   fi
   fi
   # ---- 3 wait for SLAM + relay, then record
-  for i in $(seq 1 45); do
-    ssh $PI 'pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null && pgrep -f "^/usr/bin/python3 .*lib/mesh_nodes/explorer_relay" >/dev/null' < /dev/null && break; sleep 2
+  # ready = SLAM + Nav2 ACTIVE (explore: the timer is armed only then; still: SLAM's map is published) +
+  # relay running; recording before that shows a false DEPLOY (no map sent yet)
+  echo "waiting for SLAM + Nav2 to be active on the rover ..."
+  RDY=0
+  for i in $(seq 1 120); do
+    if [ $STILL = 1 ]; then C='pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null'   # mapping: no Nav2
+    else C="[ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q armed ~/rover_tests/logs/explore_timer.log"; fi
+    ssh $PI "$C && pgrep -f '^/usr/bin/python3 .*lib/mesh_nodes/explorer_relay' >/dev/null" < /dev/null && { RDY=1; break; }
+    ssh $PI "pgrep -f '^/bin/bash ./explore_start.sh' >/dev/null || pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null" < /dev/null || { echo "the rover stack stopped during start-up: $(ssh $PI 'tail -2 ~/rover_tests/logs/supervisor_action.log' < /dev/null)"; exit 1; }
+    sleep 2
   done
+  [ $RDY = 1 ] && echo "rover ready: SLAM + Nav2 active, relay up" || echo "WARNING: rover not ready after 4 min, recording anyway"
+  sleep 4                                  # first map over the mesh
   $HERE/mesh_collect.sh start --bg --laptop-at $LAP $FORCE || { echo "recording did not start: stopping the rover"; timeout 30 python3 $HERE/rover_teleop.py stop mission_fail_$(date +%m%d_%H%M%S); exit 1; }
   read STAMP _ < $STATE
   EV=$OUT/mission_${STAMP}_events.log

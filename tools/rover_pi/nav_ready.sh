@@ -17,6 +17,9 @@ state() { timeout 10 ros2 lifecycle get /$1 2>/dev/null | awk '{print $1}'; }
 tf_ok() { timeout 6 ros2 run tf2_ros tf2_echo map base_footprint 2>/dev/null | grep -q Translation; }
 nav_call() { timeout $2 ros2 service call /lifecycle_manager_navigation/manage_nodes \
                nav2_msgs/srv/ManageLifecycleNodes "{command: $1}" 2>/dev/null | grep -o "success=[A-Za-z]*"; }
+if ! timeout 15 ros2 node list 2>/dev/null | grep -q "^/bt_navigator$"; then
+  echo "$(date +%T) Nav2 nodes do not exist (container empty): cannot repair"; exit 1
+fi
 for round in 1 2; do
   echo "$(date +%T) repair round $round"
   for n in slam_toolbox map_saver; do

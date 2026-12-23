@@ -115,8 +115,9 @@ try:
                 q.tq, q.tq_t, q.tq_seen = tq, now, True
         r = q.row(now)
         level, raised, cleared = ws.update(r)
-        if n < 8:                            # start-up grace: the stream is still starting, no messages
-            raised, cleared, level_prev = [], [], 'OK'
+        grace = n < 8                        # start-up grace: the stream is still starting, no messages
+        if grace:
+            raised, cleared = [], []
         elif n == 8:                         # grace over: announce what is still active
             raised = sorted(set(raised) | ws.active)
         for name in raised:
@@ -125,7 +126,7 @@ try:
                  name, cq.TEXT.get(name, name), RESET))
         for name in cleared:
             note('<<< %s ended' % name)
-        if level != level_prev:
+        if not grace and level != level_prev:
             note('%s=== LEVEL %s -> %s%s' % (COLOR.get(level, ''), level_prev, level, RESET))
             level_prev = level
         if n % 20 == 0:

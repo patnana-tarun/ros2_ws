@@ -31,17 +31,32 @@ ros2 pkg prefix explorer_exploration >/dev/null 2>&1 || { echo "explorer_explora
 ros2 daemon stop >/dev/null 2>&1; ros2 daemon start >/dev/null 2>&1 </dev/null
 echo "under-voltage $(cat /sys/class/hwmon/hwmon1/in0_lcrit_alarm 2>/dev/null) | temp $(( $(cat /sys/class/hwmon/hwmon0/temp1_input) / 1000 )) C | clock $(date '+%F %T')"
 echo "starting - keep the rover STILL"
-ok=0
-for a in 1 2 3; do
-  setsid nohup ros2 launch explorer_exploration real_explore.launch.py esp_port:=$ESP_PORT lidar_port:=$LIDAR_PORT \
-      > $LOG 2>&1 < /dev/null &
-  echo $! > $PG
-  for s in $(seq 1 40); do sleep 0.5; grep -q "esp32/ready = true: ESP32 running" $LOG && { ok=1; break; }; done
-  [ $ok = 1 ] && break
-  echo "attempt $a: ESP32 not ready in 20 s - restarting"
-  kill -TERM -- -$(cat $PG) 2>/dev/null; sleep 6; pkill -KILL -f "$NODES" 2>/dev/null; sleep 1
+start_stack() {   # launch + wait for the ESP32 (3 tries); returns 1 if the ESP32 never got ready
+  ok=0
+  for a in 1 2 3; do
+    setsid nohup ros2 launch explorer_exploration real_explore.launch.py esp_port:=$ESP_PORT lidar_port:=$LIDAR_PORT \
+        > $LOG 2>&1 < /dev/null &
+    echo $! > $PG
+    for s in $(seq 1 40); do sleep 0.5; grep -q "esp32/ready = true: ESP32 running" $LOG && { ok=1; break; }; done
+    [ $ok = 1 ] && return 0
+    echo "attempt $a: ESP32 not ready in 20 s - restarting"
+    stop_stack
+  done
+  return 1
+}
+stop_stack() {    # 15 s (was 6): the discovery server must drop the dead participants first, or the next
+                  # launch can send its "load nodes" request to the dead nav2_container (seen 2026-12-23)
+  kill -TERM -- -$(cat $PG) 2>/dev/null; sleep 6; pkill -KILL -f "$NODES" 2>/dev/null; sleep 9
+}
+for b in 1 2 3; do
+  start_stack || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
+  # Nav2 container must have loaded its nodes (normally within seconds of the launch)
+  for s in $(seq 1 45); do grep -q "Loaded node" $LOG && break; sleep 1; done
+  grep -q "Loaded node" $LOG && break
+  [ $b = 3 ] && { echo "GAVE UP: the Nav2 container never loaded its nodes"; stop_stack; exit 1; }
+  echo "launch $b: Nav2 container EMPTY (no node loaded in 45 s) - relaunching the stack (rover still)"
+  stop_stack
 done
-[ $ok = 1 ] || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
 grep -E "gyro bias|REJECTED|NOT calibrated" $LOG | sed 's/.*ESP32: //; s/.*\]: //' | tail -2
 rm -f $HERE/logs/relay.pgid
 if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh_nodes copy, unchanged)
