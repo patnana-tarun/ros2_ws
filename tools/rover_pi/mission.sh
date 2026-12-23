@@ -2,7 +2,7 @@
 # ONE COMMAND: EXPLORATION + COMMUNICATION (2026-12-22), run on the LAPTOP. Mesh up on both sides first.
 #   ./mission.sh start [MIN] [--laptop-at X,Y] [--view] [--force]
 #     1 checks: Pi reachable over the mesh, Pi clock (< 5 ms, --force = go on anyway), rover supervisor idle
-#     2 starts autonomous exploration for MIN minutes (default 6) on the Pi (supervisor -> explore_start.sh
+#     2 (order since 2026-12-23: recording + RViz FIRST, then the start command) starts autonomous exploration for MIN minutes (default 6) on the Pi (supervisor -> explore_start.sh
 #       --mesh: SLAM + Nav2 + explorer + explorer_relay). The rover is still ~15 s, then MOVES: keep clear.
 #     3 waits for SLAM + explorer_relay, then starts the recording (mesh_collect.sh --bg: receiver + the Pi's
 #       distance logger, 1 row/s each)
@@ -24,6 +24,7 @@ OUT=~/ros2_ws/data/mesh_results_pi_to_laptop; mkdir -p $OUT/logs
 STATE=$OUT/logs/collect.state
 MPID=$OUT/logs/mission.pid
 PI=fyp@192.168.123.2
+SSH="ssh -o ConnectTimeout=8 -o ServerAliveInterval=3 -o ServerAliveCountMax=3"   # never hang on a lost link
 source $HERE/laptop_mesh_env.sh >/dev/null
 
 case "$1" in
@@ -34,57 +35,53 @@ start)
     [0-9]*) MIN=$1;; esac; shift; done
   # ---- 1 checks (before anything moves)
   ping -c1 -W2 192.168.123.2 >/dev/null || { echo "Pi 192.168.123.2 not reachable over the mesh (start the mesh on both)"; exit 1; }
-  OFF=$(ssh -o ConnectTimeout=8 $PI "chronyc tracking | awk '/System time/ {print (\$6==\"slow\" ? -\$4 : \$4)}'" < /dev/null)
+  OFF=$($SSH $PI "chronyc tracking | awk '/System time/ {print (\$6==\"slow\" ? -\$4 : \$4)}'" < /dev/null)
   echo "Pi clock offset: ${OFF:-?} s"
   python3 -c "import sys; sys.exit(0 if abs(float('${OFF:-9}')) < 0.005 else 1)" 2>/dev/null || {
     [ -n "$FORCE" ] && echo "WARNING: clock offset >= 5 ms, latency values will be off (--force)" \
     || { echo "Pi clock NOT synced (< 5 ms needed). On the Pi: sudo systemctl restart chronyd; sudo chronyc makestep"; exit 1; }; }
-  PISTART=$(ssh $PI 'date +%s' < /dev/null)
-  if [ $ATTACH = 1 ]; then echo ">>> attaching to the run already going on the rover (no start command sent)"; else
-  ST=$(timeout 25 python3 $HERE/rover_teleop.py status 2>&1)
-  echo "$ST" | sed -n 1,2p
-  echo "$ST" | grep -q "state: IDLE" || { echo "rover is not IDLE (or no status): not starting. Stop it first: $HERE/rover_teleop.py stop-nosave"; exit 1; }
-  # ---- 2 exploration
-  if [ $STILL = 1 ]; then
-    echo ">>> starting SLAM mapping only (no exploration): the rover stays still"
-    A=$(timeout 30 python3 $HERE/rover_teleop.py mapping | tail -1); echo "$A"; echo "$A" | grep -q "^OK" || { echo "mapping was not accepted: nothing started"; exit 1; }
-  else
-    echo ">>> starting exploration, $MIN min. Rover still ~15 s, then it MOVES."
-    A=$(timeout 30 python3 $HERE/rover_teleop.py explore $MIN | tail -1); echo "$A"; echo "$A" | grep -q "^OK" || { echo "explore was not accepted: nothing started"; exit 1; }
+  PISTART=$($SSH $PI 'date +%s' < /dev/null)
+  if [ $ATTACH = 0 ]; then
+    ST=$(timeout 25 python3 $HERE/rover_teleop.py status 2>&1)
+    echo "$ST" | sed -n 1,2p
+    echo "$ST" | grep -q "state: IDLE" || { echo "rover is not IDLE (or no status): not starting. Stop it first: $HERE/rover_teleop.py stop-nosave"; exit 1; }
   fi
-  fi
-  # ---- 3 wait for SLAM + relay, then record
-  # ready = SLAM + Nav2 ACTIVE (explore: the timer is armed only then; still: SLAM's map is published) +
-  # relay running; recording before that shows a false DEPLOY (no map sent yet)
-  echo "waiting for SLAM + Nav2 to be active on the rover ..."
-  RDY=0
-  for i in $(seq 1 120); do
-    if [ $STILL = 1 ]; then C='pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null'   # mapping: no Nav2
-    else C="[ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q armed ~/rover_tests/logs/explore_timer.log"; fi
-    ssh $PI "$C && pgrep -f '^/usr/bin/python3 .*lib/mesh_nodes/explorer_relay' >/dev/null" < /dev/null && { RDY=1; break; }
-    ssh $PI "pgrep -f '^/bin/bash ./explore_start.sh' >/dev/null || pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null" < /dev/null || { echo "the rover stack stopped during start-up: $(ssh $PI 'tail -2 ~/rover_tests/logs/supervisor_action.log' < /dev/null)"; exit 1; }
-    sleep 2
-  done
-  [ $RDY = 1 ] && echo "rover ready: SLAM + Nav2 active, relay up" || echo "WARNING: rover not ready after 4 min, recording anyway"
-  sleep 4                                  # first map over the mesh
-  $HERE/mesh_collect.sh start --bg --laptop-at $LAP $FORCE || { echo "recording did not start: stopping the rover"; timeout 30 python3 $HERE/rover_teleop.py stop mission_fail_$(date +%m%d_%H%M%S); exit 1; }
+  # ---- 2 recording FIRST (2026-12-23): receiver + Pi distance logger + start command all need the mesh, so
+  # they run while the rover is still next to the laptop. (Started after the rover was ready, the 11:40 run
+  # had already driven out of range: no recording, and RViz never opened.) The monitor shows OFF until the
+  # rover stack sends; DEPLOY needs a first map, so there is no false alarm at the start.
+  $HERE/mesh_collect.sh start --bg --noslam --laptop-at $LAP $FORCE || { echo "recording did not start: nothing started, the rover did not move"; exit 1; }
   read STAMP _ < $STATE
   EV=$OUT/mission_${STAMP}_events.log
-  echo "$(date +%T)  mission $STAMP: $([ $STILL = 1 ] && echo 'still (mapping only)' || echo "explore $MIN min"), laptop at $LAP" > $EV
+  echo "$(date +%T)  mission $STAMP: $([ $STILL = 1 ] && echo 'still (mapping only)' || ([ $ATTACH = 1 ] && echo attach || echo "explore $MIN min")), laptop at $LAP" > $EV
   echo $$ > $MPID
-  # ---- 4 optional RViz
+  # ---- 3 optional RViz (also before the rover moves)
   VPID=""
   if [ $VIEW = 1 ] && ! pgrep -f "__node:=rviz_mesh" >/dev/null; then
     setsid nohup $HERE/mesh_view.sh > $OUT/logs/mission_view.log 2>&1 < /dev/null & VPID=$!
+    echo "RViz (mesh view) starting"
+  fi
+  # ---- 4 rover command
+  if [ $ATTACH = 1 ]; then echo ">>> attaching to the run already going on the rover (no start command sent)"
+  else
+    if [ $STILL = 1 ]; then CMD=mapping; echo ">>> starting SLAM mapping only (no exploration): the rover stays still"
+    else CMD="explore $MIN"; echo ">>> starting exploration, $MIN min. Start-up ~45 s, then the rover TURNS once in place and explores."; fi
+    A=$(timeout 30 python3 $HERE/rover_teleop.py $CMD | tail -1); echo "$A"
+    if ! echo "$A" | grep -q "^OK"; then
+      echo "$CMD was not accepted: recording stopped, the rover did not move"; rm -f $MPID; $HERE/mesh_collect.sh stop >/dev/null; exit 1
+    fi
   fi
   rm -f $OUT/logs/mission.ended
-  # ---- end watcher: the exploration timer fired, or SLAM is gone -> end the monitor (SIGINT = clean end)
-  ( sleep 20
+  # ---- end watcher: the exploration timer fired (after this start), or SLAM was running and is gone
+  ( sleep 20; SEEN=0
     while [ -f $STATE ]; do
-      ssh -o ConnectTimeout=5 $PI "{ [ $STILL = 0 ] && [ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q firing ~/rover_tests/logs/explore_timer.log; } || ! pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null" < /dev/null \
-        && { echo "$(date +%T)  exploration ended on the rover (timer / stack stopped)" | tee -a $EV; touch $OUT/logs/mission.ended
-             pkill -INT -f "comm_monitor.py $OUT/tf_blackbox_hops.log"; break; }
-      sleep 5
+      R=$($SSH $PI "{ [ $STILL = 0 ] && [ \$(stat -c %Y ~/rover_tests/logs/explore_timer.log 2>/dev/null || echo 0) -ge $PISTART ] && grep -q firing ~/rover_tests/logs/explore_timer.log && echo FIRED; } || { pgrep -f ^/opt/ros/jazzy/lib/slam_toolbox/ >/dev/null && echo SLAM; } || echo NOSLAM" < /dev/null)
+      [ "$R" = SLAM ] && SEEN=1
+      if [ "$R" = FIRED ] || { [ "$R" = NOSLAM ] && [ $SEEN = 1 ]; }; then
+        echo "$(date +%T)  exploration ended on the rover (timer / stack stopped)" | tee -a $EV; touch $OUT/logs/mission.ended
+        pkill -INT -f "comm_monitor.py $OUT/tf_blackbox_hops.log"; break
+      fi
+      sleep 5                              # no answer (link lost): keep waiting, the run goes on
     done ) &
   WPID=$!
   # ---- 5 live monitor (foreground)

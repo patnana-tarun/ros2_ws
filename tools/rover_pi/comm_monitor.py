@@ -87,6 +87,8 @@ if size > 3_000_000:
     fh.readline()
 q, ws = cq.Quality(), cq.WarningState()
 for line in fh:                              # catch up without printing
+    if 'BLACK BOX LOG OPENED' in line:       # this receiver's own start: older maps/TF do not count
+        q = cq.Quality()
     q.feed(line)
 print('LIVE COMMUNICATION QUALITY v2 (1 line/s). Q = %s weights; levels: WATCH (early) -> WARNING -> DEPLOY '
       '(map age > %.0f s).  Ctrl+C = stop' % (cq.FINAL, cq.THRESH['deploy_map_age_s']), flush=True)
