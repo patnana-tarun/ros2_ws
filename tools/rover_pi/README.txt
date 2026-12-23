@@ -49,8 +49,9 @@ ROS TESTS (start esp32_bridge themselves, Pi-only ROS graph, retry if the ESP32 
  ./imu_turn.sh     power OFF, upright          turn 90 deg LEFT by hand + back: +90 then ~0 deg
 AUTONOMOUS EXPLORATION (SLAM + Nav2 + frontier/TAD, all on the Pi; THE ROVER DRIVES ITSELF):
  MINUTES=5 ./explore_start.sh [--peer laptop_ip]   rover STILL ~15 s; Nav2 active ~20 s later; auto stop after 5 min
-                             then a START-UP TURN (2026-12-23): explorer paused, one 360 deg Nav2 spin in place,
-                             explorer released (start_turn.py, logs/start_turn.log; START_TURN=0 skips, =180 half)
+                             then a START-UP MOVE (2026-12-23): explorer paused, Nav2 drives 0.6 m straight forward
+                             (backward if blocked; no spin), explorer released (start_move.py, logs/start_move.log;
+                             START_MOVE=0 skips, START_MOVE=0.4 shorter)
  ./explore_stop.sh NAME      halts the rover, saves ~/maps/NAME.*, stops everything (--nosave: just stop)
  log: logs/explore_last.log  (grep -E 'Sending goal|Reached|FAULT|ERROR')
  BAG=1 ...                   also records the drive chain to logs/bag_<time>; laptop: python3 analyze_explore_bag.py BAG

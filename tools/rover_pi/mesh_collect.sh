@@ -38,7 +38,9 @@ start)
   $HERE/laptop_mesh.sh start $VAR || exit 1
   RXLOG=$(ls -t $OUT/logs/receiver_*.log | head -1)
   STAMP=$(date +%Y%m%d_%H%M%S)
-  $SSH $PI "cd ~/rover_tests; source env.sh >/dev/null; setsid nohup python3 distance_logger.py logs/distance_$STAMP.csv --laptop-at $LAP > logs/distance_logger.log 2>&1 < /dev/null & disown; sleep 3; tail -1 logs/distance_logger.log" < /dev/null
+  # ROVER_NET=mesh: the logger starts BEFORE the rover stack writes logs/net_mode, so set the mesh discovery
+  # server explicitly (without it the logger saw nothing: 0 rows, 23 Dec 12:04)
+  $SSH $PI "cd ~/rover_tests; ROVER_NET=mesh source env.sh >/dev/null; setsid nohup python3 distance_logger.py logs/distance_$STAMP.csv --laptop-at $LAP > logs/distance_logger.log 2>&1 < /dev/null & disown; sleep 3; tail -1 logs/distance_logger.log" < /dev/null
   # start the recording and CONFIRM it in the receiver's log (the command can be slow to arrive over the mesh)
   ok=0
   for try in 1 2 3; do

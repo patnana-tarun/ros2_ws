@@ -26,6 +26,18 @@ MPID=$OUT/logs/mission.pid
 PI=fyp@192.168.123.2
 SSH="ssh -o ConnectTimeout=8 -o ServerAliveInterval=3 -o ServerAliveCountMax=3"   # never hang on a lost link
 source $HERE/laptop_mesh_env.sh >/dev/null
+close_view() {   # the mesh RViz + its laptop robot_state_publisher (mesh_view.sh cleans up on TERM)
+  pkill -TERM -f "^/bin/bash $HERE/mesh_view.sh" 2>/dev/null
+  pkill -TERM -f "__node:=rviz_mesh" 2>/dev/null
+  pkill -TERM -f "__node:=base_robot_state_publisher" 2>/dev/null
+  for i in $(seq 1 10); do pgrep -f "__node:=rviz_mesh|__node:=base_robot_state_publisher" >/dev/null || break; sleep 0.5; done
+  pkill -KILL -f "__node:=rviz_mesh|__node:=base_robot_state_publisher" 2>/dev/null; true
+}
+leftovers() {    # everything a mission may start, laptop + Pi; prints what is still running
+  pgrep -af "__node:=rviz_mesh|__node:=base_robot_state_publisher|comm_monitor.py|__node:=tf_rolling_metrics_node|^ssh .*tail -n [+0-9]* -F rover_tests" | grep -v pgrep
+  # anchored patterns: an unanchored one would match this ssh command's own shell on the Pi
+  $SSH $PI 'pgrep -af "^python3 (-u )?[^ ]*(distance_logger|viz_relay|start_move)\.py|^/usr/bin/python3 [^ ]*/(explorer_bringup|explorer_exploration|mesh_nodes)/|^/opt/ros/jazzy/lib/(slam_toolbox|rclcpp_components|robot_localization|robot_state_publisher)/"' < /dev/null
+}
 
 case "$1" in
 start)
@@ -55,17 +67,22 @@ start)
   EV=$OUT/mission_${STAMP}_events.log
   echo "$(date +%T)  mission $STAMP: $([ $STILL = 1 ] && echo 'still (mapping only)' || ([ $ATTACH = 1 ] && echo attach || echo "explore $MIN min")), laptop at $LAP" > $EV
   echo $$ > $MPID
-  # ---- 3 optional RViz (also before the rover moves)
+  # ---- 3 optional RViz: opened after all checks and the recording; the rover command waits until it is up.
+  # An RViz left from earlier is closed first (fresh settings, and this mission owns what it closes at the end).
   VPID=""
-  if [ $VIEW = 1 ] && ! pgrep -f "__node:=rviz_mesh" >/dev/null; then
+  if [ $VIEW = 1 ]; then
+    close_view
     setsid nohup $HERE/mesh_view.sh > $OUT/logs/mission_view.log 2>&1 < /dev/null & VPID=$!
-    echo "RViz (mesh view) starting"
+    echo "RViz (mesh view) opening ..."
+    for i in $(seq 1 30); do pgrep -f "__node:=rviz_mesh" >/dev/null && break; sleep 0.5; done
+    if pgrep -f "__node:=rviz_mesh" >/dev/null; then sleep 4; echo "RViz is up"
+    else echo "WARNING: RViz did not open (see $OUT/logs/mission_view.log) - going on without it"; fi
   fi
   # ---- 4 rover command
   if [ $ATTACH = 1 ]; then echo ">>> attaching to the run already going on the rover (no start command sent)"
   else
     if [ $STILL = 1 ]; then CMD=mapping; echo ">>> starting SLAM mapping only (no exploration): the rover stays still"
-    else CMD="explore $MIN"; echo ">>> starting exploration, $MIN min. Start-up ~45 s, then the rover TURNS once in place and explores."; fi
+    else CMD="explore $MIN"; echo ">>> starting exploration, $MIN min. Start-up ~45 s, then the rover MOVES 0.6 m straight and explores."; fi
     A=$(timeout 30 python3 $HERE/rover_teleop.py $CMD | tail -1); echo "$A"
     if ! echo "$A" | grep -q "^OK"; then
       echo "$CMD was not accepted: recording stopped, the rover did not move"; rm -f $MPID; $HERE/mesh_collect.sh stop >/dev/null; exit 1
@@ -93,9 +110,14 @@ start)
     echo "$(date +%T)  STOP requested: rover stop + map save mission_$STAMP" | tee -a $EV
     timeout 40 python3 $HERE/rover_teleop.py stop mission_$STAMP
   fi
+  close_view                               # before mesh_collect stop: it would restart a receiver for RViz
   [ -f $STATE ] && $HERE/mesh_collect.sh stop
-  [ -n "$VPID" ] && echo "RViz (mesh view) keeps running; close its window when done."
+  $HERE/laptop_mesh.sh stop >/dev/null 2>&1
   rm -f $MPID $OUT/logs/mission.ended
+  # ---- everything terminated? (the Pi stack needs up to ~25 s after the stop command)
+  for i in $(seq 1 12); do L=$(leftovers); [ -z "$L" ] && break; sleep 3; done
+  if [ -z "$L" ]; then echo "ALL STOPPED: nothing left running on the laptop or the Pi"
+  else echo "STILL RUNNING after the stop (check):"; echo "$L" | cut -c1-120; fi
   echo "mission $STAMP done: $OUT/merged_$STAMP.csv  (score: merged_${STAMP}_score.txt, warnings: $(basename $EV))" ;;
 stop)
   [ -f $MPID ] || { echo "no mission running"; exit 1; }

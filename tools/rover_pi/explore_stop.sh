@@ -28,6 +28,7 @@ if [ "$1" != "--nosave" ]; then
 fi
 echo "stopping ..."
 pkill -TERM -f "^python3 distance_logger.py" 2>/dev/null      # if a mesh data collection is running
+pkill -TERM -f "^python3 -u [^ ]*/start_move\.py" 2>/dev/null   # a start-up move still going (stop during start-up)
 [ -f $HERE/logs/relay.pgid ] && kill -TERM -- -$(cat $HERE/logs/relay.pgid) 2>/dev/null
 [ -f $HERE/logs/viz_relay.pid ] && kill -TERM $(cat $HERE/logs/viz_relay.pid) 2>/dev/null && rm -f $HERE/logs/viz_relay.pid
 [ -f $HERE/logs/explore.pgid ] && kill -TERM -- -$(cat $HERE/logs/explore.pgid) 2>/dev/null
