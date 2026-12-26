@@ -21,7 +21,7 @@ Per second T (window = the last WINDOW_S = 6 s, as the receiver's rolling window
 Score: Q = sum w * S over the 4 criteria (S from 1 = good to 0 = bad, anchors in ANCHORS, weights in WEIGHTS).
 Warnings (WarningState, levels OK / WATCH / WARNING / DEPLOY): a condition must hold for several seconds in a
 row to raise a warning and be clear for CLEAR_S seconds to end it (no false alarms from one bad second);
-DEPLOY (map age > 7 s) is the existing relay-deployment backstop and fires at once (printed only)."""
+DEPLOY = WARNING for DEPLOY_AFTER_S seconds in a row (printed only)."""
 import bisect, collections, json, math, re, statistics
 
 WINDOW_S = 6.0
@@ -43,14 +43,15 @@ WEIGHTS = {
 FINAL = 'final'
 # warning thresholds (set 22 Dec with the earlier v2 weights; recheck with these weights); persistence in s
 THRESH = {
-    'q_watch': 0.90, 'tq_watch': 200,            # WATCH (early): either, for PERSIST_WATCH_S seconds
-    'q_warn': 0.70,                              # WARNING: Q below this, or 2+ hard limits, for PERSIST_S s
-    'tf_lat_p95_ms': 500.0, 'tf_pdr_ot': 80.0, 'map_lat_ms': 1000.0, 'tq_hard': 150,   # hard limits
-    'deploy_map_age_s': 7.0,                     # DEPLOY: the existing map-age backstop, at once
+    'q_watch': 0.90, 'tq_watch': 150,            # WATCH (early): either, for PERSIST_WATCH_S seconds
+    'q_warn': 0.70,                              # WARNING: Q below this, or map age over map_age_s, or 2+ hard limits
+    'tf_lat_p95_ms': 500.0, 'tf_pdr_ot': 80.0, 'map_lat_ms': 2000.0,   # hard limits (no TQ: user, 24 Dec)
+    'map_age_s': 7.0,                            # no map for 7 s: a WARNING condition, active at once
 }
 PERSIST_WATCH_S = 5
 PERSIST_S = 3
 CLEAR_S = 5
+DEPLOY_AFTER_S = 5                               # DEPLOY = WARNING for this many seconds in a row (user, 24 Dec)
 
 RX = re.compile(r'\[MESH_RX\] (tf|map) seq=(\d+) sent_time=([\d.]+) recv_time=([\d.]+) latency_ms=([-\d.]+)')
 HB = re.compile(r'^\[([\d\-T:.]+)\] \[STATUS_RX\] stream=(tf|map) session_id=(\d+) last_sequence_sent=(\d+)')
@@ -231,14 +232,15 @@ class Quality:
         return r
 
 
-HARD = ('TF_LAT', 'TF_PDR', 'MAP_LAT', 'TQ_LOW')
+HARD = ('TF_LAT', 'TF_PDR', 'MAP_LAT')
+WARN_CONDS = ('Q_WARN', 'MAP_AGE') + HARD       # each of these can make the level WARNING
 TEXT = {'Q_WATCH': 'Q below %.2f' % THRESH['q_watch'], 'TQ_WATCH': 'TQ below %d' % THRESH['tq_watch'],
         'Q_WARN': 'Q below %.2f' % THRESH['q_warn'],
         'TF_LAT': 'TF latency p95 above %d ms' % THRESH['tf_lat_p95_ms'],
         'TF_PDR': 'on-time TF PDR below %d %%' % THRESH['tf_pdr_ot'],
         'MAP_LAT': 'map latency above %d ms' % THRESH['map_lat_ms'],
-        'TQ_LOW': 'TQ below %d (or no route)' % THRESH['tq_hard'],
-        'DEPLOY': 'map age above %.0f s: relay-deployment backstop' % THRESH['deploy_map_age_s'],
+        'MAP_AGE': 'no map for %.0f s' % THRESH['map_age_s'],
+        'DEPLOY': 'WARNING for %d s in a row: deploy the relay' % DEPLOY_AFTER_S,
         'ROVER': 'the rover publishes no TF (heartbeats arrive): rover-side stall, not the link',
         'OFF': 'nothing sent, route good: rover stack not running'}
 
@@ -246,15 +248,16 @@ TEXT = {'Q_WATCH': 'Q below %.2f' % THRESH['q_watch'], 'TQ_WATCH': 'TQ below %d'
 class WarningState:
     """Levels OK < WATCH < WARNING < DEPLOY (+ ROVER / OFF when the silence is not the link).
     A condition must hold PERSIST_WATCH_S (WATCH ones) or PERSIST_S (the others) seconds in a row to become
-    active, and be clear CLEAR_S seconds in a row to end; DEPLOY (map age > 7 s) is active at once.
-    WATCH   = Q < q_watch or TQ < tq_watch (early, long lead)
-    WARNING = Q < q_warn, or 2 or more hard limits at the same time
-    DEPLOY  = map age > deploy_map_age_s (existing rule, unchanged)"""
+    active (MAP_AGE: at once), and be clear CLEAR_S seconds in a row to end.
+    WATCH   = Q < q_watch, or TQ < tq_watch, or any one condition below (early, long lead)
+    WARNING = Q < q_warn, or map age > map_age_s, or 2 or more hard limits at the same time (no TQ)
+    DEPLOY  = WARNING for DEPLOY_AFTER_S seconds in a row (user's rule 24 Dec, replaces map age > 7 s at once)"""
 
     def __init__(self):
         self.count = collections.defaultdict(int)
         self.clear = collections.defaultdict(int)
         self.active = set()
+        self.warn_run = 0                     # seconds in a row at WARNING (or DEPLOY)
 
     @staticmethod
     def conditions(r):
@@ -269,8 +272,7 @@ class WarningState:
             'TF_LAT': r.get('tf_lat_p95_ms') is not None and r['tf_lat_p95_ms'] > t['tf_lat_p95_ms'],
             'TF_PDR': r.get('tf_pdr_ot') is not None and r['tf_pdr_ot'] < t['tf_pdr_ot'],
             'MAP_LAT': r.get('map_lat_ms') is not None and r['map_lat_ms'] > t['map_lat_ms'],
-            'TQ_LOW': known and (tq is None or tq < t['tq_hard']),
-            'DEPLOY': r.get('map_age_s') is not None and r['map_age_s'] > t['deploy_map_age_s'],
+            'MAP_AGE': r.get('map_age_s') is not None and r['map_age_s'] > t['map_age_s'],
         }
 
     def update(self, r):
@@ -281,7 +283,7 @@ class WarningState:
             if cond.get(name, False):
                 self.count[name] += 1
                 self.clear[name] = 0
-                need = {'DEPLOY': 1, 'ROVER': 2, 'OFF': 2, 'Q_WATCH': PERSIST_WATCH_S,
+                need = {'MAP_AGE': 1, 'ROVER': 2, 'OFF': 2, 'Q_WATCH': PERSIST_WATCH_S,
                         'TQ_WATCH': PERSIST_WATCH_S}.get(name, PERSIST_S)
                 if name not in self.active and self.count[name] >= need:
                     self.active.add(name)
@@ -294,11 +296,20 @@ class WarningState:
                         self.active.discard(name)
                         cleared.append(name)
         a = self.active
-        if 'DEPLOY' in a:
-            level = 'DEPLOY'
-        elif 'ROVER' in a or 'OFF' in a:
+        warning = 'Q_WARN' in a or 'MAP_AGE' in a or len(a & set(HARD)) >= 2
+        silent = 'ROVER' in a or 'OFF' in a     # the rover stopped sending: not the link, never DEPLOY
+        was_deploy = self.warn_run >= DEPLOY_AFTER_S
+        self.warn_run = self.warn_run + 1 if warning and not silent else 0
+        deploy = self.warn_run >= DEPLOY_AFTER_S
+        if deploy and not was_deploy:
+            raised.append('DEPLOY')
+        elif was_deploy and not deploy:
+            cleared.append('DEPLOY')
+        if silent:
             level = 'ROVER' if 'ROVER' in a else 'OFF'
-        elif 'Q_WARN' in a or len(a & set(HARD)) >= 2:
+        elif deploy:
+            level = 'DEPLOY'
+        elif warning:
             level = 'WARNING'
         elif a:
             level = 'WATCH'

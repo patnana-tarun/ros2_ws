@@ -98,11 +98,12 @@ n = 0
 maps = []                                   # receive times of map arrivals (receiver's MESH_RX map lines)
 last_ml = math.nan                          # last known map latency (a window without a map keeps it)
 print('LIVE: 1 line per second, rolling 6 s window (Ctrl+C = stop + save).  distances in m, latency in ms', flush=True)
-print('QUALITY v2: level WATCH Q2<%.2f or TQ<%d (%d s) | WARNING Q2<%.2f or 2+ of: TF p95>%d ms, on-time TF PDR<%d %%, '
-      'map lat>%d ms, TQ<%d (%d s) | DEPLOY map age>%.0f s (printed only) | clear after %d s | Q2 = %s weights'
-      % (cq.THRESH['q_watch'], cq.THRESH['tq_watch'], cq.PERSIST_WATCH_S, cq.THRESH['q_warn'],
-         cq.THRESH['tf_lat_p95_ms'], cq.THRESH['tf_pdr_ot'], cq.THRESH['map_lat_ms'], cq.THRESH['tq_hard'],
-         cq.PERSIST_S, cq.THRESH['deploy_map_age_s'], cq.CLEAR_S, cq.FINAL), flush=True)
+print('QUALITY v2: level WATCH Q2<%.2f or TQ<%d (%d s) | WARNING Q2<%.2f or no map %.0f s or 2+ of: TF p95>%d ms, '
+      'on-time TF PDR<%d %%, map lat>%d ms (%d s) | DEPLOY = WARNING %d s in a row (printed only) | clear after %d s'
+      ' | Q2 = %s weights'
+      % (cq.THRESH['q_watch'], cq.THRESH['tq_watch'], cq.PERSIST_WATCH_S, cq.THRESH['q_warn'], cq.THRESH['map_age_s'],
+         cq.THRESH['tf_lat_p95_ms'], cq.THRESH['tf_pdr_ot'], cq.THRESH['map_lat_ms'], cq.PERSIST_S,
+         cq.DEPLOY_AFTER_S, cq.CLEAR_S, cq.FINAL), flush=True)
 try:
     while True:
         line = f.readline()
@@ -138,7 +139,7 @@ try:
         elif n == GRACE:                     # grace over: announce what is still active
             raised = sorted(set(raised) | ws.active)
         for name in raised:
-            col = ('WARNING' if name in ('Q_WARN',) + cq.HARD else 'DEPLOY' if name == 'DEPLOY'
+            col = ('WARNING' if name in cq.WARN_CONDS else 'DEPLOY' if name == 'DEPLOY'
                    else 'ROVER' if name in ('ROVER', 'OFF') else 'WATCH')
             note('%s>>> %s started: %s%s' % (COLOR[col], name, cq.TEXT.get(name, name), RESET))
         for name in cleared:

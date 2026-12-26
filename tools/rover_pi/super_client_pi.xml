@@ -3,8 +3,26 @@
      Copy of ~/demo_com/super_client.xml with only the address changed. Used by env.sh (Pi) and laptop_mesh.sh / laptop_mesh_env.sh (laptop). -->
 <dds>
     <profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+        <!-- 24 Dec: the default shared-memory segment (512 KB) dropped /map once the map passed ~330 KB
+             (SLAM -> explorer_relay on the rover). 8 MB segment; UDP kept for the mesh. -->
+        <transport_descriptors>
+            <transport_descriptor>
+                <transport_id>shm_8mb</transport_id>
+                <type>SHM</type>
+                <segment_size>8388608</segment_size>
+            </transport_descriptor>
+            <transport_descriptor>
+                <transport_id>udp</transport_id>
+                <type>UDPv4</type>
+            </transport_descriptor>
+        </transport_descriptors>
         <participant profile_name="super_client_profile" is_default_profile="true">
             <rtps>
+                <userTransports>
+                    <transport_id>shm_8mb</transport_id>
+                    <transport_id>udp</transport_id>
+                </userTransports>
+                <useBuiltinTransports>false</useBuiltinTransports>
                 <builtin>
                     <discovery_config>
                         <discoveryProtocol>SUPER_CLIENT</discoveryProtocol>

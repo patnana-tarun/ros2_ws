@@ -58,6 +58,13 @@ MAPPING (SLAM on the Pi, no mesh needed):
                              q/e spin (avoid), s/space STOP, Esc quit; auto stop after 8 s without a key
  live map (laptop):          ~/ros2_ws/tools/rover_pi/watch_map.sh   (copies logs/map_live.png every 3 s)
  ./mapping_stop.sh NAME      saves ~/maps/NAME.pgm/.yaml/.posegraph/.data, then stops everything
+ sender_watchdog.py          (mesh mode, started/stopped by mapping_* and explore_* scripts) restarts
+                             explorer_relay if its own heartbeats are not seen ON THE ROVER for 3 s, or if it
+                             died; data gap about 9 s (3 s to notice, 2 s to replace, 3 s new sender start) (it froze 4 times at a weak link with 300-600 KB maps on 2026-12-25).
+                             On a freeze: logs/sender_freeze_<time>.txt (threads, sockets, map size, routes,
+                             Python stacks via SIGABRT). Log: logs/sender_watchdog.log
+                             The sender runs with RMW_FASTRTPS_PUBLICATION_MODE=ASYNCHRONOUS (likely fix: the
+                             default SYNCHRONOUS mode sends the big map in the node's own thread).
  OVER THE MESH (BATMAN-adv bat0, Pi 192.168.123.2 -> laptop 192.168.123.1; discovery server ON THE PI):
    1 laptop:  sudo ~/demo_com/start-mesh.sh     then Pi: sudo ~/demo_com/start-mesh.sh (syncs the Pi clock)
    2 laptop:  ssh -t fyp@192.168.123.2 ~/rover_tests/mesh_drive.sh
@@ -78,6 +85,10 @@ MAPPING (SLAM on the Pi, no mesh needed):
               TF latency p95. Live view: level OK/WATCH/WARNING/DEPLOY (+ ROVER/OFF) + Q2 + TFp95 + TFot% and a
               message when a warning starts/ends (printing only, nothing sent to the rover). Merged CSV: v2_*
               columns + v2_level; score.txt: QUALITY v2 block + seconds per level.
+              Levels: WATCH = Q2<0.90 or TQ<150 (5 s), or any one hard limit (3 s)
+                      WARNING = Q2<0.70, or no map for 7 s (at once), or 2+ of: TF p95>500 ms,
+                                on-time TF PDR<80 %, map latency>2000 ms (3 s); TQ not used
+                      DEPLOY = WARNING for 5 s in a row; every condition clears after 5 s good
    RViz:      ./mesh_view.sh  (map + TF from the MESH DATA only; plain rviz2 on raw topics stalls the EKF)   receiver: laptop_mesh.sh status|stop
  ./system_check.sh [soak_s] [--no-drop]   ONE-COMMAND CHECK of everything, power OFF, rover STILL:
                    preflight -> mapping.launch.py (robot+EKF+X2+SLAM) -> nodes/rates/TF/map -> REAL ESP32
