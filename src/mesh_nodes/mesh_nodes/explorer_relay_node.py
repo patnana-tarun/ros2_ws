@@ -20,6 +20,11 @@ Behavior (no map-in-flight throttle):
     receiver's expected count is already the forwarded third.
   - MeshTf.map_in_flight is kept in the message (changing it would break
     the receiver's interface) but is always False now.
+  - Map compression (2026-12-26, map_codec.py): parameter map_compression,
+    default from the environment variable MESH_MAP_COMPRESSION, else 'none'.
+    'z2' = the cells are packed (2 bits per cell + zlib, lossless, CRC)
+    into the same MeshMap / OccupancyGrid (info unchanged); the laptop
+    receiver unpacks them. 'none' = raw maps, exactly as before.
 
 Timers and transmission_stamp use wall time even with use_sim_time:=true.
 Mesh airtime and the receiver's latency measurement are both wall-clock
@@ -28,7 +33,10 @@ on Gazebo's real-time factor and give the receiver stamps it can't
 compare against its own clock.
 """
 
+import array
+import os
 import random
+import time
 
 from my_mesh_interfaces.msg import MeshMap, MeshTf, SenderStatus
 from nav_msgs.msg import OccupancyGrid
@@ -38,6 +46,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from tf2_msgs.msg import TFMessage
+
+from mesh_nodes import map_codec
 
 
 class ExplorerRelayNode(Node):
@@ -49,15 +59,23 @@ class ExplorerRelayNode(Node):
         # ---- parameters ----
         self.declare_parameter('map_publish_period_sec', 0.0)
         self.declare_parameter('tf_decimation', 3)
+        self.declare_parameter('map_compression', os.environ.get('MESH_MAP_COMPRESSION', 'none'))
 
         self.map_publish_period = max(
             0.0, float(self.get_parameter('map_publish_period_sec').value))
         self.tf_decimation = max(1, int(self.get_parameter('tf_decimation').value))
+        self.map_compression = str(self.get_parameter('map_compression').value).strip().lower()
+        if self.map_compression not in ('none', 'z2'):
+            self.get_logger().warn(f"map_compression '{self.map_compression}' unknown: using 'none'")
+            self.map_compression = 'none'
+        self._pack_stats = []      # (raw bytes, packed bytes, ms) since the last log line
+        self._pack_mode = None
 
         self.get_logger().info(
             'Map: ' + (f'every {self.map_publish_period}s' if self.map_publish_period > 0
                         else 'each /map as it arrives') +
-            f', TF 1 of every {self.tf_decimation} messages')
+            f', TF 1 of every {self.tf_decimation} messages'
+            f', map compression {self.map_compression}')
 
         # ---- clocks: wall time regardless of use_sim_time (see module doc) ----
         self._stamp_clock = Clock(clock_type=ClockType.SYSTEM_TIME)
@@ -141,13 +159,35 @@ class ExplorerRelayNode(Node):
         mesh_msg = MeshMap()
         mesh_msg.session_id = self.session_id
         mesh_msg.sequence_id = self.map_sequence_counter
-        mesh_msg.map_data = self._latest_map
         mesh_msg.transmission_stamp = self._stamp_clock.now().to_msg()
+        mesh_msg.map_data = (self._packed(self._latest_map) if self.map_compression == 'z2'
+                             else self._latest_map)
 
         self.mesh_map_pub.publish(mesh_msg)
         # Heartbeat straight away, so the receiver's expected map count
         # includes this map as soon as it could have arrived.
         self.publish_map_status()
+
+    def _packed(self, m: OccupancyGrid) -> OccupancyGrid:
+        """A copy of m with the cells packed (map_codec); m itself is not changed."""
+        t0 = time.perf_counter()
+        raw = m.data.tobytes() if isinstance(m.data, array.array) else bytes(array.array('b', m.data))
+        data, mode = map_codec.pack(raw, m.info.width, m.info.height)
+        out = OccupancyGrid()
+        out.header = m.header
+        out.info = m.info
+        out.data = array.array('b', data)
+        ms = (time.perf_counter() - t0) * 1000.0
+        self._pack_stats.append((len(raw), len(data), ms))
+        if mode != self._pack_mode or len(self._pack_stats) >= 20:
+            n = len(self._pack_stats)
+            self.get_logger().info(
+                'map packed (mode %d%s): last %d -> %d bytes (%.0fx), mean %.1f ms over %d maps'
+                % (mode, ' = 2 bits/cell' if mode == map_codec.MODE_2BIT else ' = zlib, cells not 3-valued',
+                   len(raw), len(data), len(raw) / max(len(data), 1),
+                   sum(x[2] for x in self._pack_stats) / n, n))
+            self._pack_mode, self._pack_stats = mode, []
+        return out
 
     def publish_map_status(self):
         """Publish the map heartbeat (session + last map sequence sent)."""

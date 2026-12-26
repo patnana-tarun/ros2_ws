@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- MAP-SENDER profile (2026-12-26, step 1): super_client_pi.xml (unchanged, used by every other rover node) +
+     two changes for the mesh sender (explorer_relay) only, started through sender_watchdog.py:
+     1. UDP maxMessageSize 1400 bytes: DDS cuts a map into pieces that each fit in ONE Wi-Fi frame
+        (bat0 MTU 1468 - IP/UDP 28). Before, a 30-60 KB map went as one UDP packet of 22-46 frames:
+        one lost frame = the whole map lost, and every resend was all frames again.
+     2. Reliable writers send a heartbeat every 100 ms (default 3 s), so lost pieces are asked for and resent
+        within ~0.1-0.2 s, long before the next map (3 s) replaces the old one.
+     Undo: restart the sender with super_client_pi.xml (sender_watchdog started without this file). -->
+<dds>
+    <profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+        <transport_descriptors>
+            <transport_descriptor>
+                <transport_id>shm_8mb</transport_id>
+                <type>SHM</type>
+                <segment_size>8388608</segment_size>
+            </transport_descriptor>
+            <transport_descriptor>
+                <transport_id>udp</transport_id>
+                <type>UDPv4</type>
+                <maxMessageSize>1400</maxMessageSize>
+            </transport_descriptor>
+        </transport_descriptors>
+        <participant profile_name="super_client_profile" is_default_profile="true">
+            <rtps>
+                <userTransports>
+                    <transport_id>shm_8mb</transport_id>
+                    <transport_id>udp</transport_id>
+                </userTransports>
+                <useBuiltinTransports>false</useBuiltinTransports>
+                <builtin>
+                    <discovery_config>
+                        <discoveryProtocol>SUPER_CLIENT</discoveryProtocol>
+                        <discoveryServersList>
+                            <RemoteServer prefix="44.53.00.5f.45.50.52.4f.53.49.4d.41">
+                                <metatrafficUnicastLocatorList>
+                                    <locator>
+                                        <udpv4>
+                                            <address>192.168.123.2</address>
+                                            <port>11811</port>
+                                        </udpv4>
+                                    </locator>
+                                </metatrafficUnicastLocatorList>
+                            </RemoteServer>
+                        </discoveryServersList>
+                    </discovery_config>
+                </builtin>
+            </rtps>
+        </participant>
+        <data_writer profile_name="mapfrag_writer" is_default_profile="true">
+            <times>
+                <heartbeatPeriod>
+                    <sec>0</sec>
+                    <nanosec>100000000</nanosec>
+                </heartbeatPeriod>
+                <nackResponseDelay>
+                    <sec>0</sec>
+                    <nanosec>5000000</nanosec>
+                </nackResponseDelay>
+            </times>
+        </data_writer>
+    </profiles>
+</dds>

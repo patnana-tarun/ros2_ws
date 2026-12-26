@@ -17,6 +17,9 @@ fi
 echo "stopping ..."
 pkill -TERM -f "python3 distance_logger.py" 2>/dev/null       # if a data collection is running
 [ -f $HERE/logs/map_live.pid ] && kill -TERM $(cat $HERE/logs/map_live.pid) 2>/dev/null
+W=$(cat $HERE/logs/sender_watchdog.pid 2>/dev/null)      # watchdog first, so it cannot restart the sender
+[ -n "$W" ] && ps -p $W -o args= | grep -q "sender_watchdog\.py" && kill -TERM $W 2>/dev/null
+rm -f $HERE/logs/sender_watchdog.pid
 [ -f $HERE/logs/relay.pgid ] && kill -TERM -- -$(cat $HERE/logs/relay.pgid) 2>/dev/null
 [ -f $HERE/logs/mapping.pgid ] && kill -TERM -- -$(cat $HERE/logs/mapping.pgid) 2>/dev/null
 for i in $(seq 1 30); do pgrep -f "$NODES" >/dev/null || break; sleep 0.5; done

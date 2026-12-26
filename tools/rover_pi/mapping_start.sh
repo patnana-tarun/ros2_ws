@@ -43,8 +43,19 @@ done
 [ $ok = 1 ] || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
 rm -f $HERE/logs/map_live.pid $HERE/logs/relay.pgid
 if [ $MODE != local ]; then              # sender side of the mesh measurements (mesh_nodes copy, unchanged)
+  # ASYNCHRONOUS: publish() only queues the big map (SYNCHRONOUS default froze the sender at a weak link,
+  # 2026-12-25); PYTHONFAULTHANDLER: the watchdog's SIGABRT prints where it was stuck
+  # 2026-12-26, for the SENDER only (and its watchdog, which restarts it with its own environment):
+  #   super_client_pi_mapfrag.xml = 1400-byte map pieces + 100 ms heartbeat (lost pieces are resent alone);
+  #   MESH_MAP_COMPRESSION=z2 = packed maps (map_codec.py, ~20-40x smaller; receiver_one.py unpacks them).
+  # Old behaviour: MESH_MAP_COMPRESSION=none MESH_SENDER_PROFILE=$HERE/super_client_pi.xml <this script> --mesh
+  SENDER_VARS="MESH_MAP_COMPRESSION=${MESH_MAP_COMPRESSION:-z2} FASTRTPS_DEFAULT_PROFILES_FILE=${MESH_SENDER_PROFILE:-$HERE/super_client_pi_mapfrag.xml}"
+  env $SENDER_VARS RMW_FASTRTPS_PUBLICATION_MODE=ASYNCHRONOUS PYTHONFAULTHANDLER=1 \
   setsid nohup ros2 launch mesh_nodes explorer_relay.launch.py > $HERE/logs/relay.log 2>&1 < /dev/null &
   echo $! > $HERE/logs/relay.pgid
+  # restarts the sender if it freezes (2026-12-25: it dropped out of DDS at a weak link and never came back)
+  env $SENDER_VARS setsid nohup python3 -u $HERE/sender_watchdog.py >> $HERE/logs/sender_watchdog.log 2>&1 < /dev/null &
+  echo $! > $HERE/logs/sender_watchdog.pid
 elif [ -z "$ROVER_PEER" ]; then          # map picture for watch_map.sh (~35 % CPU); not needed with laptop RViz
   setsid nohup python3 $HERE/map_live.py > $HERE/logs/map_live.log 2>&1 < /dev/null &
   echo $! > $HERE/logs/map_live.pid
@@ -52,5 +63,5 @@ fi
 sleep 6
 grep -E "gyro bias|REJECTED|NOT calibrated" $LOG | sed 's/.*ESP32: //; s/.*\]: //'
 grep -q "slam_toolbox.*\(Configuring\|Activating\)\|Registering sensor" $LOG && echo "SLAM Toolbox: up" || echo "SLAM Toolbox: check $LOG"
-[ $MODE != local ] && { grep -q "TF 1 of every" $HERE/logs/relay.log && echo "explorer_relay: up" || echo "explorer_relay: check $HERE/logs/relay.log"; }
+[ $MODE != local ] && { grep -q "TF 1 of every" $HERE/logs/relay.log && echo "explorer_relay: up ($(grep -o "map compression [a-z0-9]*" $HERE/logs/relay.log | tail -1), $SENDER_VARS)" || echo "explorer_relay: check $HERE/logs/relay.log"; }
 echo "MAPPING RUNNING ($MODE). Drive: ssh -t fyp@<pi> ~/rover_tests/drive_keys.sh | save+stop: ~/rover_tests/mapping_stop.sh NAME"
