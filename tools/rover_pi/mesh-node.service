@@ -1,0 +1,16 @@
+# Rover Pi: join the BATMAN-adv mesh at boot (192.168.123.2). Installed by install_mesh_boot.sh.
+# Same unit as the Pi Zero 2W / Pi 4 relay; After= covers both NetworkManager and netplan set-ups.
+[Unit]
+Description=BATMAN-adv mesh node (robot-mesh on wlan0 -> bat0)
+Wants=sys-subsystem-net-devices-wlan0.device
+After=sys-subsystem-net-devices-wlan0.device NetworkManager.service systemd-networkd.service netplan-wpa-wlan0.service
+
+[Service]
+# exec + RemainAfterExit: boot isn't held up while the script waits for the mesh cell
+Type=exec
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/mesh-node
+ExecStart=/usr/local/sbin/mesh-start --boot ${NODE_IP}
+
+[Install]
+WantedBy=multi-user.target

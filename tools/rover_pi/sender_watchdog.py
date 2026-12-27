@@ -39,7 +39,12 @@ PGID_FILE = os.path.join(LOGS, 'relay.pgid')
 RELAY_LOG = os.path.join(LOGS, 'relay.log')
 CHECK_S = 0.5           # how often to check
 STALE_S = 3.0           # no own heartbeat for this long = frozen (normal: one every 0.2 s, i.e. 15 missed)
-GRACE_S = 8.0           # a new sender must send its first heartbeat within this time
+GRACE_S = 30.0          # a new sender must send its first heartbeat within this time (was 8 s)
+MAX_GRACE_S = 120.0     # ... doubled after each replace of a sender that never sent, up to this
+# 2026-12-27: 8 s was too short while the stack starts (Pi busy, discovery slow): the new sender was "frozen"
+# before its first heartbeat was seen, replaced every ~12 s, and each new DDS participant loaded the
+# discovery server more (92 % CPU) -> SLAM's lifecycle bond failed. Now the fast 3 s path is used only once the
+# sender has been seen sending (the 25 Dec freeze: a working sender that stopped).
 DEAD_S = 1.0            # no live process of the group for this long = dead, start a new one
 SLAM_GONE_S = 20        # SLAM not running this many checks in a row (10 s) = mapping stopped, exit
 SLAM = '^/opt/ros/jazzy/lib/slam_toolbox/'
@@ -148,6 +153,8 @@ class Watchdog(Node):
         self.create_subscription(MapMetaData, '/map_metadata', self.map_meta,
                                  QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
         self.last = self.started = time.monotonic()
+        self.seen_once = False                # this sender's first heartbeat seen
+        self.grace = GRACE_S
         self.dead_since = None
         self.child = None                     # the sender this watchdog started (reaped with poll())
         self.slam_gone = 0
@@ -158,6 +165,10 @@ class Watchdog(Node):
 
     def seen(self, _msg):
         self.last = time.monotonic()
+        if not self.seen_once:
+            self.seen_once = True
+            self.grace = GRACE_S
+            log('  first heartbeat of this sender after %.1f s' % (self.last - self.started))
 
     def map_meta(self, m):
         self.map_info = '%dx%d cells (~%d KB) at %s' % (m.width, m.height, m.width * m.height / 1000,
@@ -181,6 +192,7 @@ class Watchdog(Node):
         self.restarts += 1
         log('  new sender started (%s), pid %d, restart #%d' % (why, p.pid, self.restarts))
         self.started = self.last = time.monotonic()
+        self.seen_once = False
         self.dead_since = None
         return old
 
@@ -244,9 +256,15 @@ class Watchdog(Node):
                 self.start_sender('it had died')
             return
         self.dead_since = None
-        if now - self.started < GRACE_S or now - self.last < STALE_S:
-            return
-        log('FROZEN: no heartbeat for %.1f s' % (now - self.last))
+        if self.seen_once:
+            if now - self.last < STALE_S:
+                return
+            log('FROZEN: no heartbeat for %.1f s' % (now - self.last))
+        else:
+            if now - self.started < self.grace:
+                return
+            log('NO FIRST HEARTBEAT in %.0f s: replacing; next grace %.0f s' % (self.grace, min(MAX_GRACE_S, 2 * self.grace)))
+            self.grace = min(MAX_GRACE_S, 2 * self.grace)
         self.replace_frozen(pg, now - self.last)
 
 

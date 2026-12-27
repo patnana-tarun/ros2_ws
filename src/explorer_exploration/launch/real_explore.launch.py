@@ -13,7 +13,8 @@ NavFn on the explored map, simple_smoother, rotation shim + MPPI forward (Follow
 reverse in tunnels (FollowPathReverse) picked by drive_mode_switcher, BackUp-first recovery,
 1 m retrace when stuck in a tunnel. Same parameter file and behaviour tree as the sim.
 Rover-only changes: controller 10 Hz (the Pi missed 15 Hz in every run; model_dt 0.1 x 30 steps
-keeps the 3 s horizon) and planner robot_radius 0.17 m instead of 0.22 (narrower real gaps). The skid-steer limits (no slow pivots, minimum
+keeps the 3 s horizon) and planner robot_radius 0.17 m instead of 0.22 (narrower real gaps).
+SLAM min_pass_through 1 instead of 2 (240-bin X2 scans: start-up stall, 2026-12-27). The skid-steer limits (no slow pivots, minimum
 side speed, dead-encoder odometry) are handled below Nav2 in esp32_bridge.
 
 Differences from bringup.launch.py sim:=false, all for the Pi 4's CPU (2026-12-17 bench: the plain
@@ -70,7 +71,11 @@ def generate_launch_description():
         return ComposableNode(package='nav2_lifecycle_manager',
                               plugin='nav2_lifecycle_manager::LifecycleManager', name=name,
                               parameters=[{'use_sim_time': False, 'autostart': False,
-                                           'node_names': nodes}])
+                                           'node_names': nodes,
+                                           # 4 s default: slam_toolbox (its own process) is found through the
+                                           # Pi's discovery server; at start-up that took > 4 s twice on
+                                           # 2026-12-27 -> "unable to be reached by bond", SLAM never active
+                                           'bond_timeout': 15.0}])
 
     nav2 = ComposableNodeContainer(
         name='nav2_container', namespace='', package='rclcpp_components',
@@ -131,12 +136,19 @@ def generate_launch_description():
         Node(package='slam_toolbox', executable='sync_slam_toolbox_node', name='slam_toolbox',
              output='screen',
              parameters=[params, {'use_sim_time': False, 'use_lifecycle_manager': True,
-                                  'transform_publish_period': 0.05}]),
+                                  'transform_publish_period': 0.05,
+                                  # X2 at 240 bins: with 2 hits per cell one scan cleared only ~1 m2,
+                                  # the only frontier sat 0.2-0.4 m away (inside the goal tolerance)
+                                  # and the rover never left the start (2026-12-27). 1 hit: 4-5
+                                  # frontiers 0.4-0.8 m away (23 Dec test). Rover only; sim keeps 2.
+                                  'min_pass_through': 1}]),
         nav2,
         Node(package='explorer_exploration', executable='lifecycle_startup',
              name='lifecycle_startup', output='screen',
              parameters=[{'delay': ParameterValue(LaunchConfiguration('startup_delay'),
-                                                  value_type=float)}]),
+                                                  value_type=float),
+                          # SLAM first, then Nav2; a failed STARTUP is RESET and retried (2026-12-27)
+                          'sequential': True, 'retries': 2}]),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(PKG, 'launch', 'explore.launch.py')),
             launch_arguments={'use_sim_time': 'false',

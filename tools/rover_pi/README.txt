@@ -2,6 +2,9 @@ ROVER TESTS ON THE PI  (~/rover_tests on the Pi, master copy: laptop ~/ros2_ws/t
 =====================================================================================
 NETWORK: MESH ONLY from 2026-12-21 (BATMAN-adv, both sides: sudo ~/demo_com/start-mesh.sh; Pi 192.168.123.2,
 laptop 192.168.123.1). Hotspot modes are not used.
+MESH AT BOOT (2026-12-27): mesh-node.service runs /usr/local/sbin/mesh-start (= rover_mesh_start.sh) at boot;
+  it waits for the laptop's robot-mesh cell. Install once: ./install_mesh_boot.sh (remove: --remove).
+  Boot log: journalctl -u mesh-node -b. Leave until next boot: sudo mesh-stop.
 Run on the Pi:   ssh fyp@192.168.123.2   then   cd ~/rover_tests
 Update the Pi from the laptop:   ~/ros2_ws/tools/rover_pi/deploy_to_pi.sh [pi_address]
 

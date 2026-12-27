@@ -31,17 +31,47 @@ ros2 pkg prefix explorer_exploration >/dev/null 2>&1 || { echo "explorer_explora
 ros2 daemon stop >/dev/null 2>&1; ros2 daemon start >/dev/null 2>&1 </dev/null
 echo "under-voltage $(cat /sys/class/hwmon/hwmon1/in0_lcrit_alarm 2>/dev/null) | temp $(( $(cat /sys/class/hwmon/hwmon0/temp1_input) / 1000 )) C | clock $(date '+%F %T')"
 echo "starting - keep the rover STILL"
-ok=0
-for a in 1 2 3; do
-  setsid nohup ros2 launch explorer_exploration real_explore.launch.py esp_port:=$ESP_PORT lidar_port:=$LIDAR_PORT \
-      > $LOG 2>&1 < /dev/null &
-  echo $! > $PG
-  for s in $(seq 1 40); do sleep 0.5; grep -q "esp32/ready = true: ESP32 running" $LOG && { ok=1; break; }; done
-  [ $ok = 1 ] && break
-  echo "attempt $a: ESP32 not ready in 20 s - restarting"
-  kill -TERM -- -$(cat $PG) 2>/dev/null; sleep 6; pkill -KILL -f "$NODES" 2>/dev/null; sleep 1
+# RESTART CHECK (2026-12-27): a stack killed < ~20 s ago (DDS lease) is still in the ROS graph, and the new
+# launch can send its "load nodes" request to the DEAD nav2_container -> Nav2 empty, the rover just sits
+# (seen 23 Dec and 27 Dec: restart after 11 s = 0 of 10 loaded, after 30 s = 10 of 10). So: wait until the
+# old nodes have left the graph before every launch, and relaunch if the container did not load all 10.
+graph_clear() {
+  for i in $(seq 1 20); do
+    ros2 node list --no-daemon --spin-time 2 2>/dev/null | grep -qE \
+      "^/(nav2_container|slam_toolbox|bt_navigator|controller_server|lifecycle_manager_(navigation|slam))$" || return 0
+    [ $i = 1 ] && echo "waiting for the old stack to leave the ROS graph ..."
+  done
+  echo "WARNING: old nodes still in the ROS graph after ~40 s"
+}
+stop_stack() { kill -TERM -- -$(cat $PG) 2>/dev/null; sleep 6; pkill -KILL -f "$NODES" 2>/dev/null; sleep 1; graph_clear; }
+graph_clear
+for b in 1 2 3; do
+  ok=0
+  for a in 1 2 3; do
+    setsid nohup ros2 launch explorer_exploration real_explore.launch.py esp_port:=$ESP_PORT lidar_port:=$LIDAR_PORT \
+        > $LOG 2>&1 < /dev/null &
+    echo $! > $PG
+    for s in $(seq 1 40); do sleep 0.5; grep -q "esp32/ready = true: ESP32 running" $LOG && { ok=1; break; }; done
+    [ $ok = 1 ] && break
+    echo "attempt $a: ESP32 not ready in 20 s - restarting"
+    stop_stack
+  done
+  [ $ok = 1 ] || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
+  for s in $(seq 1 45); do [ $(grep -c "Loaded node" $LOG) -ge 10 ] && break; sleep 1; done
+  nl=$(grep -c "Loaded node" $LOG)
+  [ $nl -ge 10 ] && break
+  [ $b = 3 ] && { echo "GAVE UP: the Nav2 container loaded $nl of 10 nodes"; stop_stack; exit 1; }
+  echo "launch $b: the Nav2 container loaded only $nl of 10 nodes - relaunching (rover still)"
+  stop_stack
 done
-[ $ok = 1 ] || { echo "GAVE UP: ESP32 never got ready"; exit 1; }
+echo "Nav2 container: $nl of 10 nodes loaded"
+# START TOLERANCE (2026-12-27, user): the first 2 goals with xy_goal_tolerance 0.15 m, then back to 0.4
+# (start_tolerance.py; sets it before the first goal). START_TOL=0 skips it, START_TOL=0.2 another value.
+rm -f $HERE/logs/start_tolerance.pid
+if [ "${START_TOL:-0.15}" != 0 ]; then
+  setsid nohup python3 -u $HERE/start_tolerance.py > $HERE/logs/start_tolerance.log 2>&1 < /dev/null &
+  echo $! > $HERE/logs/start_tolerance.pid
+fi
 grep -E "gyro bias|REJECTED|NOT calibrated" $LOG | sed 's/.*ESP32: //; s/.*\]: //' | tail -2
 rm -f $HERE/logs/relay.pgid
 if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh_nodes copy, unchanged)
@@ -60,8 +90,13 @@ if [ $MODE != local ]; then              # map + thinned TF for the laptop (mesh
   echo $! > $HERE/logs/sender_watchdog.pid
 fi
 echo "ESP32 ready; waiting for SLAM + Nav2 to activate ..."
-n=0; for s in $(seq 1 90); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break; done
-[ $n -ge 2 ] && echo "SLAM + Nav2 active after $((s)) s" || echo "WARNING: Nav2/SLAM not active after 90 s ($n of 2 managers): check $LOG"
+n=0; for s in $(seq 1 150); do sleep 1; n=$(grep -c "Managed nodes are active" $LOG); [ $n -ge 2 ] && break; done   # 150 s: room for 2 STARTUP retries
+if [ $n -ge 2 ]; then echo "SLAM + Nav2 active after $((s)) s"
+else   # 2026-12-27: never explore with SLAM or Nav2 down (run A: SLAM's bond failed, Nav2 still sent a goal)
+  echo "GAVE UP: SLAM/Nav2 not active after 150 s ($n of 2 managers) - stopping everything. Log: $LOG"
+  grep -E "unable to be reached|Aborting bringup|STARTUP failed|manage_nodes not available" $LOG | sed 's/.*\]: //' | head -3
+  $HERE/explore_stop.sh --nosave; exit 1
+fi
 if [ "${BAG:-0}" != 0 ]; then
   EXTRA=""; [ "$BAG" = 2 ] && EXTRA="/scan /plan /local_costmap/costmap /local_costmap/published_footprint"
   B=$HERE/logs/bag_$(date +%m%d_%H%M%S)

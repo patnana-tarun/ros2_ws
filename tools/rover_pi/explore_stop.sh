@@ -12,6 +12,9 @@ T=$(cat $HERE/logs/explore_timer.pid 2>/dev/null)
 # Nav2 stays up until the map is saved: its container holds lifecycle_manager_slam, and killing that
 # manager deactivates SLAM Toolbox (no /map left to save - the 2026-12-18 runs 1-3 lost their maps).
 echo "halting the rover ..."
+S=$(cat $HERE/logs/start_tolerance.pid 2>/dev/null)   # first-goals tolerance helper (start_tolerance.py)
+[ -n "$S" ] && ps -p $S -o args= | grep -q "start_tolerance\.py" && kill -TERM $S 2>/dev/null
+rm -f $HERE/logs/start_tolerance.pid
 pkill -TERM -f "lib/explorer_exploration/(explore_coordinator|frontier_tad_node)" 2>/dev/null
 pkill -TERM -f "lib/explorer_bringup/esp32_bridge" 2>/dev/null
 sleep 1
