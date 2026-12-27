@@ -15,9 +15,11 @@ only what is needed to decide (comm_quality_zero.py):
 The weight variants (CRITIC, Entropy, MEREC, AHP), QUALITY v2 and the comm_score table are NOT shown here: they
 are all in the merged CSV and _score.txt (merge_zero.py). Printing only: nothing is sent to the rover.
 mesh_live.py and comm_quality.py are not changed.
-Usage: mesh_live_zero.py BLACKBOX_LOG [PI_DISTANCE_CSV] [STATE_FILE] [--log-time] [--tq=TQ_SOURCE]
+Usage: mesh_live_zero.py BLACKBOX_LOG [PI_DISTANCE_CSV] [STATE_FILE] [--log-time] [--tq=TQ_SOURCE] [--state-out=F]
   --log-time: take the time from the log's REPORT lines and not the clock, and no local batctl (to check the
               output on a replayed log); --tq=: TQ for that replay (a tq_STAMP.csv or a mesh_capture folder).
+  --state-out=F: write the NODE state, Q-NEW4 level / score, TQ to the rover and hops to F each second (one JSON
+              line, for node_state_pub.py -> /mesh/node_state -> the rover's node_state_listener.py; 2026-12-27).
   Ends with Ctrl+C, or when STATE_FILE disappears."""
 import datetime, json, math, os, re, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,6 +29,7 @@ from comm_quality import HB as cq_hb
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
 LOG_TIME = '--log-time' in sys.argv
 TQ_SRC = next((a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--tq=')), None)
+STATE_OUT = next((a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--state-out=')), None)
 BB = ARGS[0]
 PI_CSV = ARGS[1] if len(ARGS) > 1 else ''
 STATE = ARGS[2] if len(ARGS) > 2 else ''
@@ -80,6 +83,22 @@ def note(msg):
 
 def num(v, fmt):
     return fmt % v if isinstance(v, (int, float)) else '-'
+
+
+def write_state(node, level, v2, hop):
+    """One JSON line for node_state_pub.py (write + rename: the reader never sees half a line)."""
+    if not STATE_OUT:
+        return
+    q, tq = v2.get('q_new4'), v2.get('tq_o_rover') if v2.get('tq_o_known') else None
+    d = {'node': node, 'level': level, 'hop': hop,
+         'q': round(q, 3) if isinstance(q, float) and not math.isnan(q) else None,
+         'tq': tq if isinstance(tq, (int, float)) and not (isinstance(tq, float) and math.isnan(tq)) else None}
+    try:
+        with open(STATE_OUT + '.tmp', 'w') as o:
+            o.write(json.dumps(d))
+        os.replace(STATE_OUT + '.tmp', STATE_OUT)
+    except OSError:
+        pass
 
 
 def lvl(level, w=7):
@@ -211,6 +230,7 @@ try:
             g = now - maps[-1] if maps else math.nan
         via = v2.get('tq_o_via')
         hop = (1 if via == 'direct' else 2) if via else r.get('hop_count')
+        write_state(ld[0], ln[0], v2, hop)
         if pub['up_t'] is not None and now - pub['up_t'] <= 10:
             mp = 'YES'
         elif pub['hb_t'] is not None and now - pub['hb_t'] <= 5:

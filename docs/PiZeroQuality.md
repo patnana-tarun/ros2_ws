@@ -292,3 +292,14 @@ Replay of case4_2 (26 Dec, 17:37-18:06):
 | 17:48:06 | RELAY | 57.7 m | |
 | 17:52:57 | COME-BACK | 71.0 m | 2nd turn (outage 17:52:59-17:54:23) |
 | 17:59:42 / 18:00:42 / 18:01:10 | DIRECT / RELAY / DIRECT | 55 / 45 / 38 m | way back; flapping held off by the 5 s route hold |
+
+## NODE state to the rover (integration steps 2 + 3, 2026-12-27)
+Information only: the rover does not act on it yet.
+- `mesh_live_zero.py --state-out=F` writes the NODE state, Q-NEW4 level and score, TQ to the rover and hops to F
+  every second (one JSON line, written and renamed).
+- `node_state_pub.py F` (laptop) publishes it on `/mesh/node_state` (std_msgs/String JSON, 1 Hz, BEST_EFFORT depth 1)
+  with a sequence number and the laptop's send time. NODE `NONE` = the live view has not written for 3 s.
+- `node_state_listener.py CSV` (rover) logs every message (delay, messages lost from the sequence gaps) and every
+  NODE / level change, and has its own link check: no message for 5 s = `LINK-LOST`, then `LINK-BACK`.
+- `mesh_collect_zero.sh start` starts both (`NODE_PUB=0` to leave them out) and `stop` stops them. Rover files:
+  `logs/node_state_STAMP.csv`, `logs/node_state_listener_STAMP.log`.

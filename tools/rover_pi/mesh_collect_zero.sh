@@ -12,6 +12,9 @@
 # mesh_collect.sh stop gets no Pi Zero columns: add them later with merge_zero.py --add MERGED.csv BLACKBOX.log
 # 2026-12-26: + Q-NEW4 (TF x3 + the laptop's batctl o TQ) and DROP (when to drop the carried Pi Zero). The TQ comes
 # from tq_logger_zero.py (logs/tq_STAMP.csv, 1 row/s), started here and passed to merge_zero.py --tq.
+# 2026-12-27 (integration steps 2+3, information only): the live view writes the NODE state each second, the laptop's
+# node_state_pub.py sends it on /mesh/node_state (1 Hz), the rover's node_state_listener.py only logs it
+# (Pi: logs/node_state_STAMP.csv + logs/node_state_listener_STAMP.log, own LINK-LOST after 5 s). Off: NODE_PUB=0.
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=~/ros2_ws/data/mesh_results_pi_to_laptop; mkdir -p $OUT/logs
 STATE=$OUT/logs/collect.state
@@ -51,10 +54,20 @@ start)
   echo "$STAMP $(date +%s.%N) $(date +%T)" > $STATE
   setsid nohup python3 -u $HERE/tq_logger_zero.py $OUT/logs/tq_$STAMP.csv $STATE > $OUT/logs/tq_logger.log 2>&1 < /dev/null &
   echo $! > $OUT/logs/tq_logger.pid
+  if [ "${NODE_PUB:-1}" = 1 ]; then          # integration steps 2+3: laptop -> rover NODE state, logged on the rover
+    ssh $PI "cd ~/rover_tests; ROVER_NET=mesh source env.sh >/dev/null; setsid nohup python3 -u node_state_listener.py logs/node_state_$STAMP.csv > logs/node_state_listener_$STAMP.log 2>&1 < /dev/null & disown" < /dev/null
+    ( source /opt/ros/jazzy/setup.bash; export RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=34 ROS_LOCALHOST_ONLY=0 \
+        ROS_DISCOVERY_SERVER=192.168.123.2:11811 FASTRTPS_DEFAULT_PROFILES_FILE=$HERE/super_client_pi.xml
+      unset ROS_AUTOMATIC_DISCOVERY_RANGE ROS_STATIC_PEERS
+      setsid nohup python3 -u $HERE/node_state_pub.py $OUT/logs/node_state.json > $OUT/logs/node_state_pub.log 2>&1 < /dev/null &
+      echo $! > $OUT/logs/node_state_pub.pid )
+    echo "NODE state -> rover: /mesh/node_state (rover log: rover_tests/logs/node_state_listener_$STAMP.log)"
+  fi
   echo "RECORDING, Pi Zero scenario (1 row/s, laptop at $LAP in the start frame). Drive now; stop with: $0 stop"
   if [ $BG = 0 ]; then
     trap 'echo; "$0" stop; exit 0' INT
-    python3 $HERE/mesh_live_zero.py $OUT/tf_blackbox_hops.log rover_tests/logs/distance_$STAMP.csv $STATE
+    python3 $HERE/mesh_live_zero.py $OUT/tf_blackbox_hops.log rover_tests/logs/distance_$STAMP.csv $STATE \
+      --state-out=$OUT/logs/node_state.json
     trap - INT
   fi ;;
 stop)
@@ -70,6 +83,10 @@ stop)
   TP=$(cat $OUT/logs/tq_logger.pid 2>/dev/null)     # the TQ logger of this recording, by PID
   [ -n "$TP" ] && ps -p $TP -o args= | grep -q "tq_logger_zero\.py" && kill -TERM $TP
   rm -f $OUT/logs/tq_logger.pid
+  NP=$(cat $OUT/logs/node_state_pub.pid 2>/dev/null)   # the NODE state publisher of this recording, by PID
+  [ -n "$NP" ] && ps -p $NP -o args= | grep -q "node_state_pub\.py" && kill -INT $NP
+  rm -f $OUT/logs/node_state_pub.pid $OUT/logs/node_state.json
+  ssh $PI "P=\$(pgrep -f '^python3 -u node_state_listener\.py logs/node_state_${STAMP}\.csv'); [ -n \"\$P\" ] && kill -INT \$P; sleep 1; tail -1 ~/rover_tests/logs/node_state_listener_$STAMP.log" < /dev/null
   python3 $HERE/merge_zero.py $OUT/mesh_runs_hops.csv $OUT/distance_$STAMP.csv $T0 $T1 $OUT/merged_$STAMP.csv $OUT/tf_blackbox_hops.log --tq $OUT/logs/tq_$STAMP.csv
   $HERE/csv_to_xlsx.sh $OUT/merged_$STAMP.csv
   pgrep -f "^[^ ]*rviz2 -d [^ ]*mesh_view\.rviz --ros-args -r __node:=rviz_mesh" >/dev/null && $HERE/laptop_mesh.sh start one ;;

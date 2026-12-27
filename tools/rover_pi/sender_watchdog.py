@@ -16,7 +16,15 @@ Fast path on a freeze (every second of data counts):
   4. start the new sender directly (the same node, parameters and name as explorer_relay.launch.py, without
      the slower ros2 launch layer); then write logs/sender_freeze_<time>.txt with the old sender's stacks,
      the Wi-Fi queue and the routes.
-Gap: about 3 s to notice + ~1-2 s to replace + ~3 s until the new sender sends.
+Gap: about 15 s to notice + ~1-2 s to replace + ~3 s until the new sender sends.
+
+2026-12-27 (Pi Zero run 14:11): at a weak link the old 3 s limit replaced a WORKING sender 3 times in 25 s (in 4 of
+5 reports its main thread was idle in wait_for_ready_callbacks). The heartbeats are sent by the same DDS thread as
+the map (ASYNCHRONOUS mode), so while that thread resends to the far laptop they reach the rover's own watchdog
+late too. Each replace needs new discovery over the weak link, so no data reached the laptop for 2.5 min, also
+through the Pi Zero. Now: 15 s without a heartbeat; a sender that freezes again within 2 min of the last replace
+gets twice as long (up to 60 s); back to 15 s after 2 min of heartbeats. Every heartbeat gap of 2 s or more
+is logged with its length (no replace), to see how long the real gaps are.
 
 It touches nothing else (no motion, no SLAM) and exits by itself when logs/relay.pgid is gone
 (mapping_stop.sh / explore_stop.sh) or SLAM has stopped. Log: logs/sender_watchdog.log.
@@ -38,7 +46,10 @@ LOGS = os.path.join(HERE, 'logs')
 PGID_FILE = os.path.join(LOGS, 'relay.pgid')
 RELAY_LOG = os.path.join(LOGS, 'relay.log')
 CHECK_S = 0.5           # how often to check
-STALE_S = 3.0           # no own heartbeat for this long = frozen (normal: one every 0.2 s, i.e. 15 missed)
+STALE_S = 15.0          # no own heartbeat for this long = frozen (normal: one every 0.2 s); was 3 s until 27 Dec
+MAX_STALE_S = 60.0      # ... doubled for a sender that freezes again within REFREEZE_S of the last replace
+REFREEZE_S = 120.0      # freeze again within this time = the limit doubles; this long healthy = back to STALE_S
+GAP_LOG_S = 2.0         # log heartbeat gaps of at least this length (no replace)
 GRACE_S = 30.0          # a new sender must send its first heartbeat within this time (was 8 s)
 MAX_GRACE_S = 120.0     # ... doubled after each replace of a sender that never sent, up to this
 # 2026-12-27: 8 s was too short while the stack starts (Pi busy, discovery slow): the new sender was "frozen"
@@ -155,6 +166,8 @@ class Watchdog(Node):
         self.last = self.started = time.monotonic()
         self.seen_once = False                # this sender's first heartbeat seen
         self.grace = GRACE_S
+        self.stale = STALE_S                  # current freeze limit (doubles after a quick re-freeze)
+        self.replaced_at = None               # time of the last FROZEN replace
         self.dead_since = None
         self.child = None                     # the sender this watchdog started (reaped with poll())
         self.slam_gone = 0
@@ -164,7 +177,13 @@ class Watchdog(Node):
         log('watching explorer_relay: replace it if no own heartbeat for %.0f s or if it died' % STALE_S)
 
     def seen(self, _msg):
-        self.last = time.monotonic()
+        now = time.monotonic()
+        if self.seen_once and now - self.last >= GAP_LOG_S:
+            log('  heartbeat gap %.1f s (limit %.0f s, no replace)' % (now - self.last, self.stale))
+        if self.stale > STALE_S and self.replaced_at is not None and now - self.replaced_at >= REFREEZE_S:
+            self.stale = STALE_S
+            log('  sender healthy for %.0f s: freeze limit back to %.0f s' % (REFREEZE_S, STALE_S))
+        self.last = now
         if not self.seen_once:
             self.seen_once = True
             self.grace = GRACE_S
@@ -257,9 +276,13 @@ class Watchdog(Node):
             return
         self.dead_since = None
         if self.seen_once:
-            if now - self.last < STALE_S:
+            if now - self.last < self.stale:
                 return
-            log('FROZEN: no heartbeat for %.1f s' % (now - self.last))
+            log('FROZEN: no heartbeat for %.1f s (limit %.0f s)' % (now - self.last, self.stale))
+            if self.replaced_at is not None and now - self.replaced_at < REFREEZE_S:
+                self.stale = min(MAX_STALE_S, 2 * self.stale)
+                log('  froze again within %.0f s of the last replace: next limit %.0f s' % (REFREEZE_S, self.stale))
+            self.replaced_at = now
         else:
             if now - self.started < self.grace:
                 return
